@@ -1,0 +1,7 @@
+target/
+.git/
+docs/
+data/
+out/
+.env
+.superpowers/
