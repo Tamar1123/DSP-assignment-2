@@ -31,6 +31,16 @@
       <artifactId>hadoop-common</artifactId>
       <version>${hadoop.version}</version>
       <scope>provided</scope>
+      <!-- hadoop-annotations 2.6.0 declares a system-scoped jdk.tools at
+           ${java.home}/../lib/tools.jar under its os.linux profile, which
+           does not exist on JDK 9+ and breaks dependency resolution. Nothing
+           here uses com.sun.tools.*, so exclude it. -->
+      <exclusions>
+        <exclusion>
+          <groupId>jdk.tools</groupId>
+          <artifactId>jdk.tools</artifactId>
+        </exclusion>
+      </exclusions>
     </dependency>
     <dependency>
       <groupId>org.apache.hadoop</groupId>
