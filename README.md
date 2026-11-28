@@ -25,12 +25,12 @@ mvn -q -DskipTests package                 # target/dsp-assignment-2-1.0-SNAPSHO
 mvn test -Dtest=LocalJobRunnerSmokeTest    # in-process MapReduce smoke test
 ```
 
-`AppTest.mainRuns` is not part of local verification: it calls `App.main`, which needs
+`EMRDriverTest.mainRuns` is not part of local verification: it calls `EMRDriver.main`, which needs
 valid AWS credentials and launches a real (billed) EMR job flow.
 
 ## AWS credentials: `~/.aws/credentials`
 
-`App` uses the AWS SDK default provider chain, so credentials come from the standard
+`EMRDriver` uses the AWS SDK default provider chain, so credentials come from the standard
 shared file — there is no `.env` and no key in the repo.
 
 1. Create a profile in `~/.aws/credentials` (the default chain uses `[default]` unless
@@ -48,7 +48,7 @@ shared file — there is no `.env` and no key in the repo.
    a run, otherwise the launcher fails with `InvalidClientTokenId`.
 
 2. The S3 bucket name is derived at runtime from the caller's AWS account id:
-   `dsp-assignment-2-<12-digit-account-id>`. `App` prints the name and does **not**
+   `dsp-assignment-2-<12-digit-account-id>`. `EMRDriver` prints the name and does **not**
    create the bucket — create it once if it does not exist:
 
    ```bash
@@ -68,7 +68,7 @@ billing alarm first — `m4.large` is not in the free tier.
 
 ## EMR
 
-Remaining values to edit in `src/main/java/com/dsp/App.java`:
+Remaining values to edit in `src/main/java/com/dsp/EMRDriver.java`:
 
 - `withJar(...)` / `withMainClass(...)` / `withArgs(...)` — the step jar and its main
   class (currently `s3n://<bucket>/yourfile.jar`, `some.pack.MainClass`).

@@ -12,7 +12,7 @@ import com.amazonaws.services.securitytoken.AWSSecurityTokenService;
 import com.amazonaws.services.securitytoken.AWSSecurityTokenServiceClientBuilder;
 import com.amazonaws.services.securitytoken.model.GetCallerIdentityRequest;
 
-public final class App {
+public final class EMRDriver {
 
     private static final String REGION = "us-east-1";
 
@@ -49,11 +49,9 @@ public final class App {
         System.out.println("Ran job flow with id: " + jobFlowId);
     }
 
-    /**
-     * Bucket name derived from the caller's AWS account id, e.g.
-     * {@code dsp-assignment-2-123456789012}.
-     */
-    private static String bucketName() {
+   
+        //Bucket name derived from the caller's AWS account id, e.g. dsp-assignment-2-123456789012.
+        private static String bucketName() {
         AWSSecurityTokenService sts = AWSSecurityTokenServiceClientBuilder.standard()
                                             .withRegion(REGION)
                                             .build();
@@ -64,6 +62,7 @@ public final class App {
         return "dsp-assignment-2-" + accountId;
     }
 
-    private App() {
+    
+    private EMRDriver() {
     }
 }
