@@ -1,0 +1,45 @@
+package com.dsp.mr;
+
+import java.io.DataInput;
+import java.io.DataOutput;
+import java.io.IOException;
+
+import org.apache.hadoop.io.WritableComparable;
+
+public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
+    String w1, w2, w3;
+    double probability;
+    
+    public TrigramProbKey() {}
+
+    @Override
+    public void write(DataOutput out) throws IOException {
+        out.writeUTF(w1);
+        out.writeUTF(w2);
+        out.writeUTF(w3);
+        out.writeDouble(probability);
+    }
+
+    @Override
+    public void readFields(DataInput in) throws IOException {
+        this.w1 = in.readUTF();
+        this.w2 = in.readUTF();
+        this.w3 = in.readUTF();
+        this.probability = in.readDouble();
+    }
+
+    @Override
+    public int compareTo(TrigramProbKey other) {
+        int cmp = this.w1.compareTo(other.w1);
+        if (cmp != 0) return cmp;
+
+        cmp = this.w2.compareTo(other.w2);
+        if (cmp != 0) return cmp;
+
+        cmp = Double.compare(other.probability, this.probability);
+        if (cmp != 0) return cmp;
+
+        return this.w3.compareTo(other.w3);
+    }
+    
+}
