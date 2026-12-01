@@ -7,8 +7,8 @@ import java.io.IOException;
 import org.apache.hadoop.io.WritableComparable;
 
 public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
-    String w1, w2, w3;
-    double probability;
+    private String w1, w2, w3;
+    private double probability;
     
     public TrigramProbKey() {}
 
@@ -41,5 +41,13 @@ public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
 
         return this.w3.compareTo(other.w3);
     }
+
+	public String getW1() {
+        return w1;
+	}
+
+	public String getW2() {
+        return w2; 
+	}
     
 }
