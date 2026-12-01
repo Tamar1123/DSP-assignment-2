@@ -20,8 +20,8 @@ public class Job4_SecondarySort {
         job.setMapperClass(PairsMapper.class);
         job.setPartitionerClass(PrefixPartitioner.class);
         job.setReducerClass(PairsReducer.class);
-        job.setMapOutputKeyClass(Text.class);
-        job.setMapOutputValueClass(Text.class);
+        job.setMapOutputKeyClass(TrigramProbKey.class);
+        job.setMapOutputValueClass(NullWritable.class);
         job.setOutputKeyClass(Text.class);
         job.setOutputValueClass(Text.class);
         FileInputFormat.addInputPath(job, input);
