@@ -12,6 +12,13 @@ public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
     
     public TrigramProbKey() {}
 
+    public TrigramProbKey(String w1, String w2, String w3, double probability) {
+        this.w1 = w1;
+        this.w2 = w2;
+        this.w3 = w3;
+        this.probability = probability;
+    }
+
     @Override
     public void write(DataOutput out) throws IOException {
         out.writeUTF(w1);
@@ -49,5 +56,13 @@ public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
 	public String getW2() {
         return w2; 
 	}
+
+    public String getW3() {
+        return w3; 
+	}
+
+    public double getProbability() {
+        return probability;
+    }
     
 }
