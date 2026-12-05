@@ -37,6 +37,7 @@ public class Job3_DeletedEstimation {
             job.setOutputKeyClass(Text.class);
             job.setOutputValueClass(DoubleWritable.class);
             FileOutputFormat.setOutputPath(job, output);
+            job.setJarByClass(Job3_DeletedEstimation.class);
             return job;
     }
 
