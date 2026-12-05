@@ -31,6 +31,10 @@
       <artifactId>hadoop-common</artifactId>
       <version>${hadoop.version}</version>
       <scope>provided</scope>
+      <!-- hadoop-annotations 2.6.0 declares a system-scoped jdk.tools at
+           ${java.home}/../lib/tools.jar under its os.linux profile, which
+           does not exist on JDK 9+ and breaks dependency resolution. Nothing
+           here uses com.sun.tools.*, so exclude it. -->
       <exclusions>
         <exclusion>
           <groupId>jdk.tools</groupId>
@@ -59,6 +63,23 @@
       <groupId>com.amazonaws</groupId>
       <artifactId>aws-java-sdk-s3</artifactId>
       <version>${aws.sdk.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>com.amazonaws</groupId>
+      <artifactId>aws-java-sdk-sts</artifactId>
+      <version>${aws.sdk.version}</version>
+    </dependency>
+    <!-- hadoop-common 2.6.0 drags in httpclient 4.1.2, which the AWS SDK v1
+         cannot use (NoClassDefFoundError: DnsResolver). Pin the modern pair. -->
+    <dependency>
+      <groupId>org.apache.httpcomponents</groupId>
+      <artifactId>httpclient</artifactId>
+      <version>4.5.13</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.httpcomponents</groupId>
+      <artifactId>httpcore</artifactId>
+      <version>4.4.13</version>
     </dependency>
   </dependencies>
 
@@ -105,7 +126,7 @@
               <createDependencyReducedPom>false</createDependencyReducedPom>
               <transformers>
                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                  <mainClass>com.dsp.App</mainClass>
+                  <mainClass>com.dsp.EMRDriver</mainClass>
                 </transformer>
               </transformers>
               <filters>
