@@ -19,14 +19,29 @@ import org.apache.hadoop.mapreduce.Job;
 
 
 public class Job4_SecondarySort {
+
+    public static final String IMPL_KEY = "impl.style";
+    public static final String IMPL_PAIRS = "pairs";
+    public static final String IMPL_STRIPES = "stripes";
+
     public static Job createJob(Configuration conf, Path input, Path output) throws IOException {
         Job job = Job.getInstance(conf, "Job4 Secondary Sort");
         job.setJarByClass(Job4_SecondarySort.class);
-        job.setMapperClass(PairsMapper.class);
-        job.setPartitionerClass(PrefixPartitioner.class);
-        job.setReducerClass(PairsReducer.class);
-        job.setMapOutputKeyClass(TrigramProbKey.class);
-        job.setMapOutputValueClass(NullWritable.class);
+        String impl = conf.get(IMPL_KEY, IMPL_PAIRS);
+        if (IMPL_STRIPES.equals(impl)) {
+            job.setMapperClass(StripesMapper.class);
+            job.setReducerClass(StripesReducer.class);
+            job.setMapOutputKeyClass(Text.class);
+            job.setMapOutputValueClass(Text.class);
+        } else if (IMPL_PAIRS.equals(impl)) {
+            job.setMapperClass(PairsMapper.class);
+            job.setPartitionerClass(PrefixPartitioner.class);
+            job.setReducerClass(PairsReducer.class);
+            job.setMapOutputKeyClass(TrigramProbKey.class);
+            job.setMapOutputValueClass(NullWritable.class);
+        } else {
+            throw new IllegalArgumentException("Unknown " + IMPL_KEY + ": " + impl);
+        }
         job.setOutputKeyClass(Text.class);
         job.setOutputValueClass(Text.class);
         FileInputFormat.addInputPath(job, input);
