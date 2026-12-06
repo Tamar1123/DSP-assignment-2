@@ -46,10 +46,16 @@ class Job3DeletedEstimationTest {
     private static final List<String> JOB2_LINES = Arrays.asList(
         "0\t1,1,1,1",
         "1\t2,2,1,1",
-        "notanumber\t1,1,1,1"
+        "notanumber\t1,1,1,1",
+        "2\t1,1",          // too few fields
+        "3\t1,1,x,1"       // non-numeric field
     );
 
     private Job runJob(int reducers) throws Exception {
+        return runJob(reducers, 4L);
+    }
+
+    private Job runJob(int reducers, long n) throws Exception {
         java.nio.file.Path job1Dir = Files.createDirectories(tmp.resolve("job1"));
         java.nio.file.Path job2Dir = Files.createDirectories(tmp.resolve("job2"));
         Files.write(job1Dir.resolve("part-r-00000"), JOB1_LINES, StandardCharsets.UTF_8);
@@ -64,7 +70,7 @@ class Job3DeletedEstimationTest {
             new Path(job1Dir.toUri()),
             new Path(job2Dir.toUri()),
             new Path(tmp.resolve("out").toUri()),
-            4L
+            n
         );
         job.setNumReduceTasks(reducers);
         assertTrue(job.waitForCompletion(true));
@@ -103,7 +109,20 @@ class Job3DeletedEstimationTest {
         Job job = runJob(1);
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS));   // the cat sat (r=2)
         assertEquals(2, counter(job, Job3_DeletedEstimation.Counters.BAD_TRIGRAM_LINE)); // no tab, "1,x"
-        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.BAD_PARAMS_LINE));  // "notanumber"
+        assertEquals(3, counter(job, Job3_DeletedEstimation.Counters.BAD_PARAMS_LINE));  // "notanumber", "1,1", "1,1,x,1"
+    }
+
+    // N * (N_r^0 + N_r^1) = 4 * (Long.MAX_VALUE / 2) overflows a long;
+    // the probability must still be computed in double
+    @Test
+    void largeNDoesNotOverflow() throws Exception {
+        long n = Long.MAX_VALUE / 2;
+        runJob(1, n);
+        double expected = 2.0 / ((double) n * 4);
+        assertEquals(Arrays.asList(
+            "the cat ran\t" + expected,
+            "the dog sat\t" + expected
+        ), readOutput());
     }
 
     // With several reducers, the partitioner + grouping comparator must still

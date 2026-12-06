@@ -55,9 +55,17 @@ public class Job3_DeletedEstimation {
                 context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
                 return;
             }
+            String[] fields = parts[1].trim().split(",");
+            if (fields.length != 4) {
+                context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
+                return;
+            }
             long r;
             try {
                 r = Long.parseLong(parts[0].trim());
+                for (String f : fields) {
+                    Long.parseLong(f.trim());
+                }
             } catch (NumberFormatException e) {
                 context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
                 return;
@@ -132,8 +140,7 @@ public class Job3_DeletedEstimation {
                     long n1  = Long.parseLong(p[1].trim());
                     long t01 = Long.parseLong(p[2].trim());
                     long t10 = Long.parseLong(p[3].trim());
-
-                    prob = (double) (t01 + t10) / (n * (n0 + n1));
+                    prob = (double) (t01 + t10) / ((double) n * (n0 + n1));
                     haveParams = true;
                 } else if (!haveParams) {
                    context.getCounter(Counters.MISSING_PARAMS).increment(1);
