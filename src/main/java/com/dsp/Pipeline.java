@@ -85,7 +85,7 @@ public class Pipeline extends Configured implements Tool {
     }
 
     private static Job createJob2(Configuration conf, Path trigramCounts, Path output) throws Exception {
-        throw new UnsupportedOperationException("Job 2 is not implemented yet (Member A)");
+        throw new UnsupportedOperationException("Job 2 is not implemented yet");
     }
     
 }
