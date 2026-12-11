@@ -1,6 +1,9 @@
 package com.dsp;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 import com.amazonaws.services.elasticmapreduce.AmazonElasticMapReduce;
 import com.amazonaws.services.elasticmapreduce.AmazonElasticMapReduceClientBuilder;
@@ -24,16 +27,18 @@ public final class EMRDriver {
 
     public static void main(String[] args) {
         if (args.length < 2) {
-            System.err.println("usage: EMRDriver <pairs|stripes> <true|false> [--dry-run]");
+            System.err.println("usage: EMRDriver <pairs|stripes> <true|false> [--read-test] [--dry-run]");
             return;
         }
         String impl = args[0];
         String combiner = args[1];
-        boolean dryRun = args.length > 2 && args[2].equals("--dry-run");
+        List<String> flags = Arrays.asList(args).subList(2, args.length);
+        boolean dryRun = flags.contains("--dry-run");
+        boolean readTest = flags.contains("--read-test");
 
         String bucket = dryRun ? "dsp-assignment-2-000000000000" : bucketName();
         String run = impl + "-combiner-" + combiner + "-" + System.currentTimeMillis();
-        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner);
+        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, readTest);
 
         if (dryRun) {
             System.out.println(request);
@@ -48,16 +53,23 @@ public final class EMRDriver {
         System.out.println("Output: s3://" + bucket + "/runs/" + run + "/final/");
     }
 
-    private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner) {
+    private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
+                                                  boolean readTest) {
         String base = "s3://" + bucket;
+
+        List<String> stepArgs = new ArrayList<>();
+        stepArgs.add("-Dimpl.style=" + impl);
+        stepArgs.add("-Duse.combiner=" + combiner);
+        if (readTest) {
+            stepArgs.add("-Dparams.path=" + base + "/no-table");
+        }
+        stepArgs.add(readTest ? CORPUS.replace("/3gram/", "/1gram/") : CORPUS);
+        stepArgs.add(base + "/runs/" + run);
+        stepArgs.add(base + "/" + STOP_WORDS);
 
         HadoopJarStepConfig jarStep = new HadoopJarStepConfig()
                 .withJar(base + "/" + JAR)
-                .withArgs("-Dimpl.style=" + impl,
-                        "-Duse.combiner=" + combiner,
-                        CORPUS,
-                        base + "/runs/" + run,
-                        base + "/" + STOP_WORDS);
+                .withArgs(stepArgs);
 
         StepConfig step = new StepConfig()
                 .withName("pipeline")
