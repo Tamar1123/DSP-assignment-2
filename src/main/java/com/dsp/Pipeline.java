@@ -6,11 +6,13 @@ import org.apache.hadoop.util.ToolRunner;
 import com.dsp.mr.Job3_DeletedEstimation;
 import com.dsp.mr.Job4_SecondarySort;
 
+import java.io.IOException;
 import java.net.URI;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
 import org.apache.hadoop.fs.Path;
+import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
 import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
@@ -56,6 +58,18 @@ public class Pipeline extends Configured implements Tool {
         return 0;
     }
 
+    public static class SamplingMapper extends NgramParserPairs.MapperClass {
+        @Override
+        public void map(LongWritable offset, Text line, Context context)
+                throws IOException, InterruptedException {
+            int percent = context.getConfiguration().getInt("sample.percent", 100);
+            String ngram = line.toString().split("\t")[0];
+            if ((ngram.hashCode() & Integer.MAX_VALUE) % 100 < percent) {
+                super.map(offset, line, context);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         int exitCode = ToolRunner.run(new Configuration(), new Pipeline(), args);
         System.exit(exitCode);
@@ -65,7 +79,7 @@ public class Pipeline extends Configured implements Tool {
         throws Exception {
         Job job = Job.getInstance(conf, "Job1 Trigram Count");
         job.setJarByClass(Pipeline.class);      
-        job.setMapperClass(NgramParserPairs.MapperClass.class);
+        job.setMapperClass(SamplingMapper.class);
         job.setPartitionerClass(NgramParserPairs.PartitionerClass.class);
         if (conf.getBoolean("use.combiner", true)) { 
             job.setCombinerClass(NgramParserPairs.CombinerClass.class);

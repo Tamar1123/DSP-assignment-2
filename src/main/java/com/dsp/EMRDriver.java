@@ -27,7 +27,7 @@ public final class EMRDriver {
 
     public static void main(String[] args) {
         if (args.length < 2) {
-            System.err.println("usage: EMRDriver <pairs|stripes> <true|false> [--read-test] [--dry-run]");
+            System.err.println("usage: EMRDriver <pairs|stripes> <true|false> [--percent=N] [--read-test] [--dry-run]");
             return;
         }
         String impl = args[0];
@@ -35,10 +35,16 @@ public final class EMRDriver {
         List<String> flags = Arrays.asList(args).subList(2, args.length);
         boolean dryRun = flags.contains("--dry-run");
         boolean readTest = flags.contains("--read-test");
+        int percent = 100;
+        for (String flag : flags) {
+            if (flag.startsWith("--percent=")) {
+                percent = Integer.parseInt(flag.substring("--percent=".length()));
+            }
+        }
 
         String bucket = dryRun ? "dsp-assignment-2-000000000000" : bucketName();
-        String run = impl + "-combiner-" + combiner + "-" + System.currentTimeMillis();
-        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, readTest);
+        String run = impl + "-combiner-" + combiner + "-" + percent + "pct-" + System.currentTimeMillis();
+        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent, readTest);
 
         if (dryRun) {
             System.out.println(request);
@@ -54,12 +60,13 @@ public final class EMRDriver {
     }
 
     private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
-                                                  boolean readTest) {
+                                                  int percent, boolean readTest) {
         String base = "s3://" + bucket;
 
         List<String> stepArgs = new ArrayList<>();
         stepArgs.add("-Dimpl.style=" + impl);
         stepArgs.add("-Duse.combiner=" + combiner);
+        stepArgs.add("-Dsample.percent=" + percent);
         if (readTest) {
             stepArgs.add("-Dparams.path=" + base + "/no-table");
         }
