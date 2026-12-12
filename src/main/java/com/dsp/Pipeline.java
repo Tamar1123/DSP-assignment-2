@@ -98,8 +98,17 @@ public class Pipeline extends Configured implements Tool {
         return job;
     }
 
-    private static Job createJob2(Configuration conf, Path trigramCounts, Path output) throws Exception {
-        throw new UnsupportedOperationException("Job 2 is not implemented yet");
+    // Job 2 is scaffold-only: the mapper and reducer hooks are empty and aggregation is not
+    // implemented, so Job 3 will see no valid parameter rows until it is. Pipeline Job 1 is
+    // pairs-only, so the stripes Job 2 here is scaffold wiring only.
+    static Job createJob2(Configuration conf, Path trigramCounts, Path output) throws Exception {
+        String impl = conf.get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
+        if (Job4_SecondarySort.IMPL_PAIRS.equals(impl)) {
+            return Job2ParserPairs.createJob(conf, trigramCounts, output);
+        } else if (Job4_SecondarySort.IMPL_STRIPES.equals(impl)) {
+            return Job2ParserStripes.createJob(conf, trigramCounts, output);
+        }
+        throw new IllegalArgumentException("Unknown " + Job4_SecondarySort.IMPL_KEY + ": " + impl);
     }
     
 }
