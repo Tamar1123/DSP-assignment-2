@@ -15,3 +15,6 @@ target/
 # Local planning docs (not shared)
 docs/
 
+
+# Real credentials (template .env-example IS committed)
+.env
