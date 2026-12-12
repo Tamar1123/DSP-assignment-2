@@ -4,7 +4,7 @@ Distributed trigram probabilities over the Google Books English 3-gram corpus us
 Jelinek–Mercer deleted estimation on AWS EMR (Hadoop 2.6.0 MapReduce).
 
 - **Team:** `<name> (<id>, <username>)`, `<name> (<id>, <username>)`
-- **Specs:** `assignment-2.md`, `ASSIGNMENT_SPEC_ADDENDUM.md`
+- **Specs:** `assignment-2.md`, `ASSIGNMENT_SPEC_ADDENDUM_v2.md` (active), `ASSIGNMENT_SPEC_ADDENDUM.md` (v1, superseded)
 
 ## Environment
 

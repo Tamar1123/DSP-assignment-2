@@ -27,7 +27,7 @@ class NgramParserPairsTest {
     @Test
     void partitionIsInRange() {
         // Some keys have a negative hashCode; the partition must still be 0..n-1.
-        NgramParserPairs.PartitionerClass partitioner = new NgramParserPairs.PartitionerClass();
+        NgramParser.PartitionerClass<Text> partitioner = new NgramParser.PartitionerClass<>();
         for (int i = 0; i < 200; i++) {
             Text key = new Text("w" + i + " b c");
             for (int n : new int[] {1, 2, 3, 7}) {
