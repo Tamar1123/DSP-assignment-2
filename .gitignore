@@ -18,3 +18,7 @@ docs/
 
 # Real credentials (template .env-example IS committed)
 .env
+
+# Eclipse build output and local credential template
+bin/
+aws-credentials.template
