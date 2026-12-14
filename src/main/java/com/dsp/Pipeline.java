@@ -44,6 +44,10 @@ public class Pipeline extends Configured implements Tool {
         long n1 = job1.getCounters().findCounter(NgramParserPairs.Counters.TOTAL_N1).getValue();
         long n = n0 + n1;
         System.out.println("N0 = " + n0 + ", N1 = " + n1 + ", N = " + n);
+        if (n == 0) {
+            System.err.println("N = 0: Job 1 retained no trigrams (empty input or all records filtered)");
+            return 1;
+        }
         if (job2 != null && !job2.waitForCompletion(true)) {
             return 1;
         }

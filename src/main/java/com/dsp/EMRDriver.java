@@ -25,26 +25,63 @@ public final class EMRDriver {
     private static final String CORPUS =
             "s3://datasets.elasticmapreduce/ngrams/books/20090715/eng-us-all/3gram/data";
 
+    private static final String USAGE = "usage: EMRDriver <pairs|stripes> <true|false> "
+            + "[--percent=N] [--input=URI] [--release=LABEL] [--service-role=ROLE] "
+            + "[--job-flow-role=ROLE] [--az=AZ] [--instance-count=N] [--instance-type=TYPE] "
+            + "[--bucket=NAME] [--read-test] [--dry-run]";
+
     public static void main(String[] args) {
         if (args.length < 2) {
-            System.err.println("usage: EMRDriver <pairs|stripes> <true|false> [--percent=N] [--read-test] [--dry-run]");
+            System.err.println(USAGE);
             return;
         }
         String impl = args[0];
         String combiner = args[1];
         List<String> flags = Arrays.asList(args).subList(2, args.length);
+
         boolean dryRun = flags.contains("--dry-run");
         boolean readTest = flags.contains("--read-test");
         int percent = 100;
+        String input = readTest ? CORPUS.replace("/3gram/", "/1gram/") : CORPUS;
+        String release = "emr-5.36.0";
+        String serviceRole = "EMR_DefaultRole";
+        String jobFlowRole = "EMR_EC2_DefaultRole";
+        String az = null;
+        int instanceCount = 2;
+        String instanceType = "m4.large";
+        String bucketOverride = null;
+
         for (String flag : flags) {
             if (flag.startsWith("--percent=")) {
                 percent = Integer.parseInt(flag.substring("--percent=".length()));
+            } else if (flag.startsWith("--input=")) {
+                input = flag.substring("--input=".length());
+            } else if (flag.startsWith("--release=")) {
+                release = flag.substring("--release=".length());
+            } else if (flag.startsWith("--service-role=")) {
+                serviceRole = flag.substring("--service-role=".length());
+            } else if (flag.startsWith("--job-flow-role=")) {
+                jobFlowRole = flag.substring("--job-flow-role=".length());
+            } else if (flag.startsWith("--az=")) {
+                az = flag.substring("--az=".length());
+            } else if (flag.startsWith("--instance-count=")) {
+                instanceCount = Integer.parseInt(flag.substring("--instance-count=".length()));
+            } else if (flag.startsWith("--instance-type=")) {
+                instanceType = flag.substring("--instance-type=".length());
+            } else if (flag.startsWith("--bucket=")) {
+                bucketOverride = flag.substring("--bucket=".length());
+            } else if (!flag.equals("--dry-run") && !flag.equals("--read-test")) {
+                System.err.println("Unknown flag: " + flag);
+                System.err.println(USAGE);
+                return;
             }
         }
 
-        String bucket = dryRun ? "dsp-assignment-2-000000000000" : bucketName();
+        String bucket = dryRun ? "dsp-assignment-2-000000000000"
+                : (bucketOverride != null ? bucketOverride : bucketName());
         String run = impl + "-combiner-" + combiner + "-" + percent + "pct-" + System.currentTimeMillis();
-        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent, readTest);
+        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent, readTest,
+                input, release, serviceRole, jobFlowRole, az, instanceCount, instanceType);
 
         if (dryRun) {
             System.out.println(request);
@@ -55,12 +92,16 @@ public final class EMRDriver {
         AmazonElasticMapReduce emr = AmazonElasticMapReduceClientBuilder.standard()
                 .withRegion(REGION)
                 .build();
-        System.out.println("Job flow id: " + emr.runJobFlow(request).getJobFlowId());
+        String clusterId = emr.runJobFlow(request).getJobFlowId();
+        System.out.println("Job flow id: " + clusterId);
+        System.out.println("Input: " + input);
         System.out.println("Output: s3://" + bucket + "/runs/" + run + "/final/");
     }
 
     private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
-                                                  int percent, boolean readTest) {
+                                                  int percent, boolean readTest, String input,
+                                                  String release, String serviceRole, String jobFlowRole,
+                                                  String az, int instanceCount, String instanceType) {
         String base = "s3://" + bucket;
 
         List<String> stepArgs = new ArrayList<>();
@@ -70,7 +111,7 @@ public final class EMRDriver {
         if (readTest) {
             stepArgs.add("-Dparams.path=" + base + "/no-table");
         }
-        stepArgs.add(readTest ? CORPUS.replace("/3gram/", "/1gram/") : CORPUS);
+        stepArgs.add(input);
         stepArgs.add(base + "/runs/" + run);
         stepArgs.add(base + "/" + STOP_WORDS);
 
@@ -84,18 +125,21 @@ public final class EMRDriver {
                 .withActionOnFailure("TERMINATE_JOB_FLOW");
 
         JobFlowInstancesConfig instances = new JobFlowInstancesConfig()
-                .withInstanceCount(2)
-                .withMasterInstanceType("m4.large")
-                .withSlaveInstanceType("m4.large")
+                .withInstanceCount(instanceCount)
+                .withMasterInstanceType(instanceType)
+                .withSlaveInstanceType(instanceType)
                 .withEc2KeyName("vockey")
-                .withKeepJobFlowAliveWhenNoSteps(false)
-                .withPlacement(new PlacementType(REGION + "a"));
+                .withKeepJobFlowAliveWhenNoSteps(false);
+        if (az != null && !az.isEmpty()) {
+            instances.withPlacement(new PlacementType(az));
+        }
 
         return new RunJobFlowRequest()
                 .withName("dsp2-" + run)
-                .withReleaseLabel("emr-5.36.0")
-                .withServiceRole("EMR_DefaultRole")
-                .withJobFlowRole("EMR_EC2_DefaultRole")
+                .withReleaseLabel(release)
+                .withServiceRole(serviceRole)
+                .withJobFlowRole(jobFlowRole)
+                .withVisibleToAllUsers(true)
                 .withInstances(instances)
                 .withSteps(step)
                 .withLogUri(base + "/logs/");

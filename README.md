@@ -48,12 +48,8 @@ shared file — there is no `.env` and no key in the repo.
    a run, otherwise the launcher fails with `InvalidClientTokenId`.
 
 2. The S3 bucket name is derived at runtime from the caller's AWS account id:
-   `dsp-assignment-2-<12-digit-account-id>`. `EMRDriver` prints the name and does **not**
-   create the bucket — create it once if it does not exist:
-
-   ```bash
-   aws s3 mb s3://dsp-assignment-2-<account-id>
-   ```
+   `dsp-assignment-2-<12-digit-account-id>`. `EMRDriver` creates it if it does not exist
+   and uploads the shaded jar and `eng-stopwords.txt`.
 
 3. Verify credentials without launching anything:
 
@@ -68,19 +64,33 @@ billing alarm first — `m4.large` is not in the free tier.
 
 ## EMR
 
-Remaining values to edit in `src/main/java/com/dsp/EMRDriver.java`:
+`EMRDriver` submits one `pipeline` step (the shaded jar's manifest main class is
+`com.dsp.Pipeline`), prints the cluster id and output prefix, and exits. It does not
+wait; follow it with `aws emr describe-cluster`, `aws emr list-steps`, or
+`aws emr wait step-complete --cluster-id <id> --step-id <id>`.
 
-- `withJar(...)` / `withMainClass(...)` / `withArgs(...)` — the step jar and its main
-  class (currently `s3n://<bucket>/yourfile.jar`, `some.pack.MainClass`).
-- `withEc2KeyName("yourkey")` — an existing EC2 key pair in the region.
-- `REGION` (`us-east-1`), placement (`us-east-1a`), `m4.large`, 2 instances
-  (1 master + 1 core), and the job-flow name (`jobname`).
+Defaults: `us-east-1`, release `emr-5.36.0`, 2 x `m4.large`, key pair `vockey`, service
+role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus.
 
-The launcher pins `withHadoopVersion("2.6.0")`. If that release is rejected in your
-account/region, switch to `withReleaseLabel("emr-6.15.0")` (Hadoop `3.3.6-amzn-1`,
-Corretto 8) — same jar. Avoid `emr-7.x` (Corretto 17). Before any corpus-sized run, do a
-one-file smoke step to prove the release launches, LZO is available and the classpath is
-right.
+| Flag | Meaning |
+|---|---|
+| `--input=URI` | Override the input (a text file or a SequenceFile slice) |
+| `--percent=N` | `sample.percent` (mapper-side hash filter; does not reduce input scan) |
+| `--release=LABEL` | Release label (default `emr-5.36.0`; `emr-6.15.0` also works) |
+| `--service-role=ROLE`, `--job-flow-role=ROLE` | IAM roles; use `LabRole` if the EMR defaults are absent |
+| `--az=AZ` | Pin an availability zone (default: let EMR choose) |
+| `--instance-count=N`, `--instance-type=T` | Cluster shape (default 2 x `m4.large`) |
+| `--bucket=NAME` | Output bucket (default `dsp-assignment-2-<account-id>`) |
+| `--dry-run` | Print the `RunJobFlowRequest` without calling AWS |
+| `--read-test` | Legacy 1-gram smoke; reads the corpus but has no Job 2 table |
+
+`emr-5.36.0` runs Hadoop 2.10.1, not 2.6.0; the assignment allows another version. Avoid
+`emr-7.x` (JDK 17). The full corpus is one ~122 GB LZO SequenceFile, so a small run needs
+a block-aligned slice, not a byte prefix: the first 64 MB contains only punctuation-first
+trigrams (`! ! Am`), which Job 1 filters, yielding `N = 0`. Use
+`scripts/make-corpus-slice.py` to build a valid slice from an alphabetic region, then pass
+it with `--input`. See `lab-run/REPORT.md` for a real 64 MiB run (N0 = 412592,
+N1 = 411848, N = 824440), including both intermediate and final outputs.
 
 ## Running the pipeline
 

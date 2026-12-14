@@ -145,6 +145,25 @@ class PipelineTest {
     }
 
     @Test
+    void zeroRetainedTrigramsFailsBeforeJob3() throws Exception {
+        java.nio.file.Path input = tmp.resolve("filtered.txt");
+        java.nio.file.Path stopWords = tmp.resolve("stopwords.txt");
+        java.nio.file.Path output = tmp.resolve("zero-out");
+        Files.write(input, Arrays.asList("the of a\t2000\t1\t1\t1"), StandardCharsets.UTF_8);
+        Files.write(stopWords, Arrays.asList("the"), StandardCharsets.UTF_8);
+
+        Configuration conf = localConf();
+        conf.set("input.format", "text");
+        // Skips Job 2; N == 0 must fail before Job 3 is submitted.
+        conf.set("params.path", tmp.resolve("params").toString());
+        Pipeline pipeline = new Pipeline();
+        pipeline.setConf(conf);
+
+        assertEquals(1, pipeline.run(new String[] {
+            input.toString(), output.toString(), stopWords.toString()}));
+    }
+
+    @Test
     void unknownImplIsRejected() {
         Configuration conf = localConf();
         conf.set(Job4_SecondarySort.IMPL_KEY, "bogus");
