@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.conf.Configuration;
@@ -24,6 +25,9 @@ public class Job4_SecondarySort {
     public static final String IMPL_PAIRS = "pairs";
     public static final String IMPL_STRIPES = "stripes";
 
+    // Compiled once per JVM: split(String) would compile a Pattern per record.
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
     public static Job createJob(Configuration conf, Path input, Path output) throws IOException {
         Job job = Job.getInstance(conf, "Job4 Secondary Sort");
         job.setJarByClass(Job4_SecondarySort.class);
@@ -38,6 +42,7 @@ public class Job4_SecondarySort {
             job.setMapperClass(PairsMapper.class);
             job.setPartitionerClass(PrefixPartitioner.class);
             job.setGroupingComparatorClass(PrefixGroupingComparator.class);
+            job.setCombinerClass(OrderInversionCombiner.class);
             job.setReducerClass(PairsReducer.class);
             job.setMapOutputKeyClass(TrigramProbKey.class);
             job.setMapOutputValueClass(Text.class);
@@ -84,7 +89,7 @@ public class Job4_SecondarySort {
                     context.getCounter(Counters.NON_ONE_TAB).increment(1);
                     return;
                 }
-                String[] words = parts[0].trim().split("\\s+");
+                String[] words = WHITESPACE.split(parts[0].trim());
                 if (words.length != 3) {
                     context.getCounter(Counters.NON_THREE_WORDS).increment(1);
                     return;
@@ -158,7 +163,7 @@ public class Job4_SecondarySort {
                     context.getCounter(Counters.NON_ONE_TAB).increment(1);
                     return;
                 }
-                String[] words = parts[0].trim().split("\\s+");
+                String[] words = WHITESPACE.split(parts[0].trim());
                 if (words.length != 3) {
                     context.getCounter(Counters.NON_THREE_WORDS).increment(1);
                     return;
@@ -171,15 +176,50 @@ public class Job4_SecondarySort {
                     context.getCounter(Counters.NON_VALID_PROB).increment(1);
                     return;
                 }
+                // Marker: one per trigram, same key for all trigrams of a prefix, so the
+                // combiner collapses them into one record per prefix (order inversion).
                 context.write(
-                    new TrigramProbKey(words[0], words[1], words[2], Double.POSITIVE_INFINITY),
+                    new TrigramProbKey(words[0], words[1], "", Double.POSITIVE_INFINITY),
                     new Text(String.valueOf(prob))
                 );
+                // Real record: w3 and prob travel in the key; the value is empty.
                 context.write(
                     new TrigramProbKey(words[0], words[1], words[2], prob),
-                    new Text(words[2] + "\t" + prob)
+                    new Text("")
                 );
             }        
+    }
+
+    // Sums marker values per prefix before the real records arrive (markers sort first).
+    // Real records (finite probability) are passed through unchanged.
+    public static class OrderInversionCombiner extends Reducer<TrigramProbKey, Text, TrigramProbKey, Text> {
+        @Override
+        protected void reduce(TrigramProbKey key, Iterable<Text> values, Context context)
+                throws IOException, InterruptedException {
+            String w1 = key.getW1();
+            String w2 = key.getW2();
+            double sum = 0;
+            boolean sawMarker = false;
+            boolean flushed = false;
+            for (Text value : values) {
+                if (Double.isInfinite(key.getProbability())) {
+                    sum += Double.parseDouble(value.toString());
+                    sawMarker = true;
+                    continue;
+                }
+                // Emit the marker sum before the first real record so the sort order holds.
+                if (sawMarker && !flushed) {
+                    context.write(new TrigramProbKey(w1, w2, "", Double.POSITIVE_INFINITY),
+                            new Text(String.valueOf(sum)));
+                    flushed = true;
+                }
+                context.write(key, value);
+            }
+            if (sawMarker && !flushed) {
+                context.write(new TrigramProbKey(w1, w2, "", Double.POSITIVE_INFINITY),
+                        new Text(String.valueOf(sum)));
+            }
+        }
     }
 
     public static class PairsReducer extends Reducer<TrigramProbKey, Text, Text, Text> {
@@ -197,10 +237,9 @@ public class Job4_SecondarySort {
                     context.getCounter(Counters.ZERO_PREFIX_SUM).increment(1);
                     return;
                 }
-                String[] parts = value.toString().split("\t");
                 context.write(
-                    new Text(key.getW1() + " " + key.getW2() + " " + parts[0]),
-                    new Text(plain(Double.parseDouble(parts[1]) / total))
+                    new Text(key.getW1() + " " + key.getW2() + " " + key.getW3()),
+                    new Text(plain(key.getProbability() / total))
                 );
             }
         }

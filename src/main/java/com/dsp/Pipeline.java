@@ -23,12 +23,18 @@ public class Pipeline extends Configured implements Tool {
 
     static final String REDUCERS_KEY = "reducers";
     static final String BUCKETS_KEY = "job2.buckets";
+    static final String SAMPLE_PERCENT_KEY = "sample.percent";
 
     @Override
     public int run(String[] args) throws Exception {
         if (args.length != 3) {
             System.err.println("[ERROR] program expects 3 arguments");
             return 1;
+        }
+        int percent = getConf().getInt(SAMPLE_PERCENT_KEY, 100);
+        if (percent < 1 || percent > 100) {
+            System.err.println("[ERROR] " + SAMPLE_PERCENT_KEY + " must be 1..100, got " + percent);
+            return 2;
         }
         String impl = getConf().get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
         String ready = getConf().get("params.path");
@@ -43,8 +49,8 @@ public class Pipeline extends Configured implements Tool {
         if (!job1.waitForCompletion(true)) {             
             return 1;
         }
-        long n0 = job1.getCounters().findCounter(NgramParserPairs.Counters.TOTAL_N0).getValue();
-        long n1 = job1.getCounters().findCounter(NgramParserPairs.Counters.TOTAL_N1).getValue();
+        long n0 = job1.getCounters().findCounter(NgramParser.Counters.TOTAL_N0).getValue();
+        long n1 = job1.getCounters().findCounter(NgramParser.Counters.TOTAL_N1).getValue();
         long n = n0 + n1;
         System.out.println("N0 = " + n0 + ", N1 = " + n1 + ", N = " + n);
         if (n == 0) {
@@ -52,6 +58,10 @@ public class Pipeline extends Configured implements Tool {
             return 1;
         }
         if (job2 != null && !job2.waitForCompletion(true)) {
+            return 1;
+        }
+        if (job2 != null && failed(job2, Job2Parser.Counters.BAD_TRIGRAM_LINE, "BAD_TRIGRAM_LINE",
+                "malformed Job 2 input lines")) {
             return 1;
         }
         Job job3 = Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params, probs, n,
@@ -71,17 +81,40 @@ public class Pipeline extends Configured implements Tool {
             System.err.println("DUPLICATE_PARAMS = " + duplicates + ": duplicate parameter rows for the same r (first value kept)");
             return 1;
         }
+        if (failed(job3, Job3_DeletedEstimation.Counters.BAD_PARAMS_LINE, "BAD_PARAMS_LINE",
+                "malformed parameter rows")
+                || failed(job3, Job3_DeletedEstimation.Counters.BAD_TRIGRAM_LINE, "BAD_TRIGRAM_LINE",
+                "malformed Job 3 trigram lines")) {
+            return 1;
+        }
         Job job4 = Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result);
         applyReducers(job4, reducers);
         if (!job4.waitForCompletion(true)) {
             return 1;
         }
+        if (failed(job4, Job4_SecondarySort.Counters.NON_ONE_TAB, "NON_ONE_TAB", "lines without one TAB")
+                || failed(job4, Job4_SecondarySort.Counters.NON_THREE_WORDS, "NON_THREE_WORDS",
+                "lines whose key is not three words")
+                || failed(job4, Job4_SecondarySort.Counters.NON_VALID_PROB, "NON_VALID_PROB",
+                "lines with a non-numeric probability")) {
+            return 1;
+        }
         return 0;
     }
 
+    // Prints an error and returns true when a job dropped records under the given counter.
+    private static boolean failed(Job job, Enum<?> counter, String name, String meaning) throws IOException {
+        long count = job.getCounters().findCounter(counter).getValue();
+        if (count > 0) {
+            System.err.println(name + " = " + count + ": " + meaning);
+            return true;
+        }
+        return false;
+    }
+
     // sample.percent: keeps a fixed share of trigrams (by hash of the trigram text).
-    private static boolean sampled(Configuration conf, Text line) {
-        int percent = conf.getInt("sample.percent", 100);
+    // Called only when percent < 100; the percentage is read once per task in setup().
+    private static boolean sampled(int percent, Text line) {
         // indexOf instead of split("\t"): no Pattern is compiled per record.
         String text = line.toString();
         int tab = text.indexOf('\t');
@@ -90,20 +123,36 @@ public class Pipeline extends Configured implements Tool {
     }
 
     public static class SamplingMapper extends NgramParserPairs.MapperClass {
+        private int percent;
+
+        @Override
+        protected void setup(Context context) throws IOException {
+            super.setup(context);
+            percent = context.getConfiguration().getInt(SAMPLE_PERCENT_KEY, 100);
+        }
+
         @Override
         public void map(LongWritable offset, Text line, Context context)
                 throws IOException, InterruptedException {
-            if (sampled(context.getConfiguration(), line)) {
+            if (percent >= 100 || sampled(percent, line)) {
                 super.map(offset, line, context);
             }
         }
     }
 
     public static class SamplingStripesMapper extends NgramParserStripes.MapperClass {
+        private int percent;
+
+        @Override
+        protected void setup(Context context) throws IOException {
+            super.setup(context);
+            percent = context.getConfiguration().getInt(SAMPLE_PERCENT_KEY, 100);
+        }
+
         @Override
         public void map(LongWritable offset, Text line, Context context)
                 throws IOException, InterruptedException {
-            if (sampled(context.getConfiguration(), line)) {
+            if (percent >= 100 || sampled(percent, line)) {
                 super.map(offset, line, context);
             }
         }
@@ -179,7 +228,7 @@ public class Pipeline extends Configured implements Tool {
         } else if (Job4_SecondarySort.IMPL_STRIPES.equals(impl)) {
             // Stripes shuffle by bucket = key % job2.buckets; one bucket per reducer.
             Configuration stripeConf = new Configuration(conf);
-            if (reducers > 0) {
+            if (reducers > 0 && conf.get(BUCKETS_KEY) == null) {
                 stripeConf.setInt(BUCKETS_KEY, reducers);
             }
             job = Job2ParserStripes.createJob(stripeConf, trigramCounts, output);

@@ -13,6 +13,7 @@ import java.util.List;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.mapreduce.Job;
+import org.apache.hadoop.mapreduce.TaskCounter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -280,6 +281,43 @@ class Job4SecondarySortTest {
             assertTrue(job.waitForCompletion(true));
             assertEquals(expected, Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8), impl);
         }
+    }
+
+    // Order inversion: all trigrams of a prefix share one marker key, so the combiner
+    // emits one marker per prefix plus the real records, and the final output is unchanged.
+    @Test
+    void combinerCollapsesMarkersPerPrefixWithoutChangingOutput() throws Exception {
+        java.nio.file.Path inputFile = tmp.resolve("combiner.txt");
+        // Binary-exact probabilities keep the marker sums exact.
+        Files.write(inputFile, Arrays.asList(
+            "a b c\t0.5",
+            "a b d\t0.25",
+            "a b e\t0.125",
+            "a b f\t0.125",
+            "c d x\t0.25",
+            "c d y\t0.75"
+        ), StandardCharsets.UTF_8);
+
+        Configuration conf = new Configuration();
+        conf.set("mapreduce.framework.name", "local");
+        conf.set("fs.defaultFS", "file:///");
+        java.nio.file.Path out = tmp.resolve("combiner-out");
+
+        Job job = Job4_SecondarySort.createJob(conf, new Path(inputFile.toUri()), new Path(out.toUri()));
+        assertTrue(job.waitForCompletion(true));
+
+        // 6 trigrams -> 12 map records; the combiner keeps 2 markers (one per prefix) + 6 reals.
+        assertEquals(12, job.getCounters().findCounter(TaskCounter.MAP_OUTPUT_RECORDS).getValue());
+        assertEquals(12, job.getCounters().findCounter(TaskCounter.COMBINE_INPUT_RECORDS).getValue());
+        assertEquals(8, job.getCounters().findCounter(TaskCounter.COMBINE_OUTPUT_RECORDS).getValue());
+        assertEquals(Arrays.asList(
+            "a b c\t0.5",
+            "a b d\t0.25",
+            "a b e\t0.125",
+            "a b f\t0.125",
+            "c d y\t0.75",
+            "c d x\t0.25"
+        ), Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8));
     }
 
     @Test

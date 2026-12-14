@@ -139,7 +139,7 @@ public class Job3_DeletedEstimation {
             if (line.isEmpty()) {
                 return;
             }
-            String[] parts = line.split("\\t");
+            String[] parts = line.split("\t");
             if (parts.length != 2) {
                 countBadParamsLine(context);
                 return;
@@ -229,7 +229,7 @@ public class Job3_DeletedEstimation {
             if (line.isEmpty()) {
                 return;
             }
-            String[] parts = line.split("\\t");
+            String[] parts = line.split("\t");
             if (parts.length != 2) {
                 countBadTrigram(context);
                 return;
@@ -259,7 +259,7 @@ public class Job3_DeletedEstimation {
             if (line.isEmpty()) {
                 return;
             }
-            String[] parts = line.split("\\t");
+            String[] parts = line.split("\t");
             if (parts.length != 2 || parts[0].trim().split(" ").length != 2) {
                 countBadTrigram(context);
                 return;

@@ -36,14 +36,18 @@ public final class EMRDriver {
     static final int MIN_EBS_GB = 32;
     static final String DEFAULT_EC2_KEY = "vockey";
 
-    // Step tuning for m4.large (8 GiB RAM, 2 vCPU) on 8 core nodes. Two map or reduce
-    // containers per node fit within YARN memory; each 1.5 GB map container has a 256 MB
-    // sort buffer, while 100 merge streams handle the many shuffle segments.
+    // Step tuning for m4.large core nodes. Per node (<= ~6 GiB YARN memory) that is either
+    // 4 map containers (1.5 GiB each) or 2 reduce containers (2.5 GiB each). The MR
+    // ApplicationMaster also takes a container, so 16 reduce tasks rarely run in one wave.
+    // Slowstart 0.8 starts reducers only after 80% of maps finish, so they do not compete
+    // with maps for container slots. Each map has a 256 MB sort buffer; 100 merge streams
+    // handle the many shuffle segments.
     static final List<String> TUNING_ARGS = Collections.unmodifiableList(Arrays.asList(
             "-Dmapreduce.map.output.compress=true",
             "-Dmapreduce.map.output.compress.codec=org.apache.hadoop.io.compress.SnappyCodec",
             "-Dmapreduce.task.io.sort.mb=256",
             "-Dmapreduce.task.io.sort.factor=100",
+            "-Dmapreduce.job.reduce.slowstart.completedmaps=0.8",
             "-Dmapreduce.reduce.shuffle.parallelcopies=16",
             "-Dmapreduce.reduce.memory.mb=2560",
             "-Dmapreduce.reduce.java.opts=-Xmx2048m",
@@ -58,7 +62,7 @@ public final class EMRDriver {
     public static void main(String[] args) {
         if (args.length < 2) {
             System.err.println(USAGE);
-            return;
+            System.exit(2);
         }
         String impl = args[0];
         String combiner = args[1];
@@ -102,7 +106,7 @@ public final class EMRDriver {
                 ec2Key = flag.substring("--ec2-key=".length());
                 if (ec2Key.isEmpty()) {
                     System.err.println("--ec2-key must not be empty");
-                    return;
+                    System.exit(2);
                 }
             } else if (flag.startsWith("--ebs-gb=")) {
                 ebsGb = Integer.parseInt(flag.substring("--ebs-gb=".length()));
@@ -110,7 +114,7 @@ public final class EMRDriver {
                     validateEbsGb(ebsGb);
                 } catch (IllegalArgumentException e) {
                     System.err.println(e.getMessage());
-                    return;
+                    System.exit(2);
                 }
             } else if (flag.startsWith("--bucket=")) {
                 bucketOverride = flag.substring("--bucket=".length());
@@ -118,12 +122,12 @@ public final class EMRDriver {
                 reducersFlag = Integer.parseInt(flag.substring("--reducers=".length()));
                 if (reducersFlag < 0) {
                     System.err.println("--reducers must be >= 0");
-                    return;
+                    System.exit(2);
                 }
             } else if (!flag.equals("--dry-run")) {
                 System.err.println("Unknown flag: " + flag);
                 System.err.println(USAGE);
-                return;
+                System.exit(2);
             }
         }
 
