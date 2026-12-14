@@ -53,7 +53,7 @@ class Job4SecondarySortTest {
             "apple banana ant\t0.4444444444444445",
             "apple banana cat\t0.4444444444444445",
             "apple banana dog\t0.11111111111111112",
-            "banana apple cat\t1.0"
+            "banana apple cat\t1"
         ), lines);
     }
 
@@ -74,7 +74,7 @@ class Job4SecondarySortTest {
         "apple banana ant\t0.4444444444444445",
         "apple banana cat\t0.4444444444444445",
         "apple banana dog\t0.11111111111111112",
-        "banana apple cat\t1.0"
+        "banana apple cat\t1"
     );
 
     // Runs Job4 with the given impl.style; output goes to tmp/out-<impl>
@@ -237,8 +237,48 @@ class Job4SecondarySortTest {
             assertTrue(job.waitForCompletion(true));
 
             assertEquals(1, counter(job, Job4_SecondarySort.Counters.ZERO_PREFIX_SUM), impl);
-            assertEquals(Arrays.asList("x y z\t1.0"),
+            assertEquals(Arrays.asList("x y z\t1"),
                 Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8), impl);
+        }
+    }
+
+    // Final output is plain decimal text in both modes: no exponent notation, and zero
+    // is written as "0" (not "0.0").
+    @Test
+    void finalOutputIsPlainDecimalInBothModes() throws Exception {
+        java.nio.file.Path inputFile = tmp.resolve("plain.txt");
+        Files.write(inputFile, Arrays.asList(
+            "a b c\t0.0",          // 0 / 0.5 -> "0"
+            "a b d\t0.5",          // 0.5 / 0.5 -> "1"
+            "x y e\t0.6",          // 0.6 / 1.0 -> "0.6"
+            "x y f\t0.4",
+            "p q g\t1.0E-9",       // 1e-9 / 1.0 -> plain decimal, no "E"
+            "p q h\t0.999999999",
+            "m n i\t0.25",         // normalization -> "0.25" / "0.75"
+            "m n j\t0.75"
+        ), StandardCharsets.UTF_8);
+
+        List<String> expected = Arrays.asList(
+            "a b d\t1",
+            "a b c\t0",
+            "m n j\t0.75",
+            "m n i\t0.25",
+            "p q h\t0.999999999",
+            "p q g\t0.000000001",
+            "x y e\t0.6",
+            "x y f\t0.4"
+        );
+
+        for (String impl : Arrays.asList(Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES)) {
+            Configuration conf = new Configuration();
+            conf.set("mapreduce.framework.name", "local");
+            conf.set("fs.defaultFS", "file:///");
+            conf.set(Job4_SecondarySort.IMPL_KEY, impl);
+            java.nio.file.Path out = tmp.resolve("plain-out-" + impl);
+
+            Job job = Job4_SecondarySort.createJob(conf, new Path(inputFile.toUri()), new Path(out.toUri()));
+            assertTrue(job.waitForCompletion(true));
+            assertEquals(expected, Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8), impl);
         }
     }
 

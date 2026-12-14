@@ -11,6 +11,7 @@ import org.apache.hadoop.mapreduce.Reducer;
 import org.apache.hadoop.util.ToolRunner;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -47,7 +48,9 @@ public class Job2ParserStripes extends Job2Parser {
         context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
         return;
       }
-      Map<Integer, StatsStripeWritable> stripes = new TreeMap<Integer, StatsStripeWritable>();
+      // Per-line bucket map: iteration order is irrelevant (the shuffle sorts keys),
+      // so HashMap is enough; the serialized stripe order lives in StatsStripeWritable.
+      Map<Integer, StatsStripeWritable> stripes = new HashMap<Integer, StatsStripeWritable>();
       for (String entry : parts[1].split(",", -1)) {
         String[] fields = entry.split(":", -1);
         long r0;
@@ -65,10 +68,11 @@ public class Job2ParserStripes extends Job2Parser {
           context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
           continue;
         }
-        // Each key's contribution goes to the stripe of its own bucket, created on demand.
-        contributions(r0, r1, (key, n0, n1, t01, t10) ->
-            stripes.computeIfAbsent((int) (key % buckets), b -> new StatsStripeWritable())
-                .addRaw(key, n0, n1, t01, t10));
+        // Each contribution goes to the stripe of its own bucket; the stripe is
+        // created on the first contribution that touches it.
+        contributions(r0, r1, (key, n0, n1, t01, t10) -> stripes
+            .computeIfAbsent((int) (key % buckets), b -> new StatsStripeWritable())
+            .addRaw(key, n0, n1, t01, t10));
       }
       for (Map.Entry<Integer, StatsStripeWritable> e : stripes.entrySet()) {
         outKey.set(e.getKey());

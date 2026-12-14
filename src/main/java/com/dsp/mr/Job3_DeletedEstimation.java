@@ -25,6 +25,10 @@ public class Job3_DeletedEstimation {
     public static final String N_KEY = "deleted.estimation.N";
     public static final String PARAMS_PATH_KEY = "params.path";
 
+    // Counters that flag a broken run (BAD_PARAMS_LINE, BAD_TRIGRAM_LINE, MISSING_PARAMS,
+    // DUPLICATE_PARAMS, ZERO_DENOMINATOR_PARAMS) increment at most once per task: Pipeline
+    // only checks > 0, so a broken full run must not pay 10^9 counter updates.
+    // ZERO_DENOMINATOR_TRIGRAMS stays per trigram: it is an expected per-record count.
     public enum Counters {
         BAD_PARAMS_LINE,
         BAD_TRIGRAM_LINE,
@@ -88,6 +92,11 @@ public class Job3_DeletedEstimation {
         private Map<Long, Params> paramsByR;
         private final Text outputKey = new Text();
         private final DoubleWritable outputValue = new DoubleWritable();
+        private boolean badParamsLineCounted;
+        private boolean badTrigramLineCounted;
+        private boolean missingParamsCounted;
+        private boolean duplicateParamsCounted;
+        private boolean zeroDenominatorParamsCounted;
 
         @Override
         protected void setup(Context context) throws IOException {
@@ -109,7 +118,6 @@ public class Job3_DeletedEstimation {
             Arrays.sort(files, (left, right) -> left.getPath().toString().compareTo(right.getPath().toString()));
 
             Map<Long, Params> loaded = new HashMap<>();
-            boolean countLoadIssues = context.getTaskAttemptID().getTaskID().getId() == 0;
             for (FileStatus status : files) {
                 String name = status.getPath().getName();
                 if (!status.isFile() || name.startsWith("_") || name.startsWith(".")) {
@@ -119,31 +127,26 @@ public class Job3_DeletedEstimation {
                         fs.open(status.getPath()), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        loadParamsLine(line, loaded, context, countLoadIssues);
+                        loadParamsLine(line, loaded, context);
                     }
                 }
             }
             return loaded;
         }
 
-        private void loadParamsLine(String value, Map<Long, Params> loaded, Context context,
-                boolean countLoadIssues) {
+        private void loadParamsLine(String value, Map<Long, Params> loaded, Context context) {
             String line = value.trim();
             if (line.isEmpty()) {
                 return;
             }
             String[] parts = line.split("\\t");
             if (parts.length != 2) {
-                if (countLoadIssues) {
-                    context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
-                }
+                countBadParamsLine(context);
                 return;
             }
             String[] fields = parts[1].trim().split(",");
             if (fields.length != 4) {
-                if (countLoadIssues) {
-                    context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
-                }
+                countBadParamsLine(context);
                 return;
             }
             long r;
@@ -158,13 +161,12 @@ public class Job3_DeletedEstimation {
                 t01 = Long.parseLong(fields[2].trim());
                 t10 = Long.parseLong(fields[3].trim());
             } catch (NumberFormatException e) {
-                if (countLoadIssues) {
-                    context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
-                }
+                countBadParamsLine(context);
                 return;
             }
             if (loaded.containsKey(r)) {
-                if (countLoadIssues) {
+                if (!duplicateParamsCounted) {
+                    duplicateParamsCounted = true;
                     context.getCounter(Counters.DUPLICATE_PARAMS).increment(1);
                 }
                 return;
@@ -172,7 +174,8 @@ public class Job3_DeletedEstimation {
 
             double denominatorCounts = (double) n0 + (double) n1;
             if (denominatorCounts == 0.0) {
-                if (countLoadIssues) {
+                if (!zeroDenominatorParamsCounted) {
+                    zeroDenominatorParamsCounted = true;
                     context.getCounter(Counters.ZERO_DENOMINATOR_PARAMS).increment(1);
                 }
                 loaded.put(r, new Params(0.0, true));
@@ -186,16 +189,35 @@ public class Job3_DeletedEstimation {
                 throws IOException, InterruptedException {
             Params params = paramsByR.get(r);
             if (params == null) {
-                context.getCounter(Counters.MISSING_PARAMS).increment(1);
+                if (!missingParamsCounted) {
+                    missingParamsCounted = true;
+                    context.getCounter(Counters.MISSING_PARAMS).increment(1);
+                }
                 return;
             }
             if (params.zeroDenominator) {
+                // Expected per-record count, not a failure: stays per trigram.
                 context.getCounter(Counters.ZERO_DENOMINATOR_TRIGRAMS).increment(1);
                 return;
             }
             outputKey.set(trigram);
             outputValue.set(params.probability);
             context.write(outputKey, outputValue);
+        }
+
+        private void countBadParamsLine(Context context) {
+            if (!badParamsLineCounted) {
+                badParamsLineCounted = true;
+                context.getCounter(Counters.BAD_PARAMS_LINE).increment(1);
+            }
+        }
+
+        // Subclasses count malformed trigram lines through this guard.
+        protected final void countBadTrigram(Context context) {
+            if (!badTrigramLineCounted) {
+                badTrigramLineCounted = true;
+                context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+            }
         }
     }
 
@@ -209,19 +231,19 @@ public class Job3_DeletedEstimation {
             }
             String[] parts = line.split("\\t");
             if (parts.length != 2) {
-                context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                countBadTrigram(context);
                 return;
             }
             String[] counts = parts[1].trim().split(",");
             if (counts.length != 2) {
-                context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                countBadTrigram(context);
                 return;
             }
             long r;
             try {
                 r = Long.parseLong(counts[0].trim()) + Long.parseLong(counts[1].trim());
             } catch (NumberFormatException e) {
-                context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                countBadTrigram(context);
                 return;
             }
             emitTrigram(r, parts[0].trim(), context);
@@ -239,21 +261,21 @@ public class Job3_DeletedEstimation {
             }
             String[] parts = line.split("\\t");
             if (parts.length != 2 || parts[0].trim().split(" ").length != 2) {
-                context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                countBadTrigram(context);
                 return;
             }
             String prefix = parts[0].trim();
             for (String entry : parts[1].trim().split(",")) {
                 String[] fields = entry.split(":");
                 if (fields.length != 3 || fields[0].trim().isEmpty()) {
-                    context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                    countBadTrigram(context);
                     continue;
                 }
                 long r;
                 try {
                     r = Long.parseLong(fields[1].trim()) + Long.parseLong(fields[2].trim());
                 } catch (NumberFormatException e) {
-                    context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                    countBadTrigram(context);
                     continue;
                 }
                 emitTrigram(r, prefix + " " + fields[0].trim(), context);

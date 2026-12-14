@@ -7,7 +7,6 @@ import com.dsp.mr.Job3_DeletedEstimation;
 import com.dsp.mr.Job4_SecondarySort;
 
 import java.io.IOException;
-import java.net.URI;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
@@ -148,7 +147,6 @@ public class Pipeline extends Configured implements Tool {
         FileInputFormat.addInputPath(job, input);
         FileOutputFormat.setOutputPath(job, output);
         applyReducers(job, reducers(conf));
-        job.addCacheFile(new URI(stopWords + "#eng-stopwords.txt"));
         return job;
     }
 

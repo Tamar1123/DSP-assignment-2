@@ -12,8 +12,12 @@ target/
 # OS
 .DS_Store
 
-# Local planning docs (not shared)
+# Local planning docs and run artifacts (not shared)
 docs/
+lab-run/
+runs/
+interesting-probs-1%/
+review-report.html
 
 
 # Real credentials (template .env-example IS committed)

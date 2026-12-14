@@ -82,7 +82,7 @@ class PipelineTest {
 
         assertEquals(0, pipeline.run(new String[] {input.toString(), output.toString(), stopWords.toString()}));
         List<String> results = Files.readAllLines(output.resolve("final/part-r-00000"), StandardCharsets.UTF_8);
-        assertEquals(Arrays.asList("alpha beta gamma\t1.0"), results);
+        assertEquals(Arrays.asList("alpha beta gamma\t1"), results);
     }
 
     // Duplicate parameter rows for the same r: the pipeline must exit non-zero

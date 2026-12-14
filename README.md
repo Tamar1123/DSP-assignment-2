@@ -135,9 +135,12 @@ see `ASSIGNMENT_SPEC_ADDENDUM.md` §6.)
 
 **Fail-fast counters.** `MISSING_PARAMS` (a trigram's parameter row `r` is absent) and
 `DUPLICATE_PARAMS` (two parameter rows for the same `r`; the first value is kept) are hard
-errors: `Pipeline` exits non-zero if either is > 0. `ZERO_PREFIX_SUM` in Job 4 counts
-prefixes whose joint sum is ≤ 0; such prefixes are skipped. `ZERO_DENOMINATOR_TRIGRAMS`
-in Job 3 counts trigrams skipped by the 0/0 rule — expected, not an error.
+errors: `Pipeline` exits non-zero if either is > 0. They and the other failure counters
+(`BAD_PARAMS_LINE`, `BAD_TRIGRAM_LINE`, `ZERO_DENOMINATOR_PARAMS`) increment at most once
+per map task, so a broken full run fails fast instead of doing one counter update per
+record; only `> 0` is meaningful. `ZERO_PREFIX_SUM` in Job 4 counts prefixes whose joint
+sum is ≤ 0; such prefixes are skipped. `ZERO_DENOMINATOR_TRIGRAMS` in Job 3 counts
+trigrams skipped by the 0/0 rule per trigram — an expected per-record count, not an error.
 
 Job 2 emits keys `r0` and `r1` per trigram, plus a zero marker at `r0+r1` only when both
 halves are positive (a one-sided trigram already has that row). The Job 2 pairs-mode algorithm (join semantics) is

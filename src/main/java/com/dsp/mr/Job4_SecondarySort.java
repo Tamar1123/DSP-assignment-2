@@ -1,6 +1,7 @@
 package com.dsp.mr;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -48,6 +49,18 @@ public class Job4_SecondarySort {
         FileInputFormat.addInputPath(job, input);
         FileOutputFormat.setOutputPath(job, output);
         return job;
+    }
+
+    // Plain decimal for the final output: Double.toString may emit exponent notation
+    // (1.0E-9). Zero, including -0.0, is written as "0".
+    private static String plain(double value) {
+        if (value == 0.0) {
+            return "0";
+        }
+        if (!Double.isFinite(value)) {
+            return String.valueOf(value);
+        }
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
     }
 
     public enum Counters {
@@ -125,7 +138,7 @@ public class Job4_SecondarySort {
             }
             String bigram = key.toString();
             for (Candidate c : list) {
-                context.write(new Text(bigram + " " + c.w3), new Text(String.valueOf(c.prob / total)));
+                context.write(new Text(bigram + " " + c.w3), new Text(plain(c.prob / total)));
             }
         }
     }
@@ -187,7 +200,7 @@ public class Job4_SecondarySort {
                 String[] parts = value.toString().split("\t");
                 context.write(
                     new Text(key.getW1() + " " + key.getW2() + " " + parts[0]),
-                    new Text(String.valueOf(Double.parseDouble(parts[1]) / total))
+                    new Text(plain(Double.parseDouble(parts[1]) / total))
                 );
             }
         }

@@ -32,6 +32,7 @@ class Job3DeletedEstimationTest {
      *          the cat ran  1,0  -> r = 1
      *          the dog sat  0,1  -> r = 1
      *          p q r        2,3  -> r = 5   (params row 5 is 0,0,0,0: skipped)
+     *          a b d        2,2  -> r = 4   (no params row either: MISSING_PARAMS)
      *
      *   Params row 1 (1,1,1,1):
      *          P = (T01 + T10) / (N * (N0 + N1)) = (1 + 1) / (4 * (1 + 1)) = 0.25
@@ -42,7 +43,8 @@ class Job3DeletedEstimationTest {
         "the dog sat\t0,1",
         "broken line without tab",
         "a b c\t1,x",
-        "p q r\t2,3"      // t = 5 has only the zero-denominator params row: no output
+        "p q r\t2,3",     // t = 5 has only the zero-denominator params row: no output
+        "a b d\t2,2"      // t = 4 has no params row: second MISSING_PARAMS trigger
     );
 
     private static final List<String> JOB2_LINES = Arrays.asList(
@@ -129,12 +131,14 @@ class Job3DeletedEstimationTest {
 
     @Test
     void countsMissingParamsAndBadLines() throws Exception {
-        Job job = runJob();
-        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS));   // the cat sat (r=2)
+        Job job = runJob(1);
+        // Two missing r rows (r=2, r=4) and two bad trigram lines: failure counters
+        // increment once per task, not once per record.
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS));
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_TRIGRAMS)); // p q r (r=5)
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_PARAMS)); // "5 0,0,0,0"
-        assertEquals(2, counter(job, Job3_DeletedEstimation.Counters.BAD_TRIGRAM_LINE)); // no tab, "1,x"
-        assertEquals(3, counter(job, Job3_DeletedEstimation.Counters.BAD_PARAMS_LINE));  // "notanumber", "1,1", "1,1,x,1"
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.BAD_TRIGRAM_LINE)); // no tab, "1,x"
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.BAD_PARAMS_LINE));  // three bad rows
     }
 
     // "p q r" has r = 2+3 = 5 and the row "5 0,0,0,0" (N0+N1 = 0): the trigram is skipped,
@@ -147,7 +151,7 @@ class Job3DeletedEstimationTest {
         }
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_TRIGRAMS));
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_PARAMS));
-        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS)); // only "the cat sat"
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS)); // both missing rows, once
     }
 
     // N * (N0 + N1) = (Long.MAX_VALUE / 2) * 2 overflows a long;
@@ -201,7 +205,7 @@ class Job3DeletedEstimationTest {
     void duplicateParamsRowKeepsFirstValueAndCounts() throws Exception {
         Job job = runJob(4L,
             Arrays.asList("1\t2,2,4,2"),                       // first row for r = 1: P = (4 + 2) / (4 * (2 + 2)) = 0.375
-            Arrays.asList("1\t1,1,1,1", "5\t0,0,0,0"));       // duplicate row: ignored, counted as DUPLICATE_PARAMS
+            Arrays.asList("1\t1,1,1,1", "1\t9,9,9,9", "5\t0,0,0,0")); // duplicates ignored, counted once
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.DUPLICATE_PARAMS));
         assertEquals(Arrays.asList(
             "the cat ran\t0.375",
