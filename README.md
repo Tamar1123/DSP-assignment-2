@@ -3,7 +3,7 @@
 Distributed trigram probabilities over the Google Books English 3-gram corpus using
 Jelinek–Mercer deleted estimation on AWS EMR (Hadoop 2.6.0 MapReduce).
 
-- **Team:** `<name> (<id>, <username>)`, `<name> (<id>, <username>)`
+- **Team:** `<name> (<id>, <username>)`, `<name> (<id>, <username>)` — fill in before submission
 - **Specs:** `assignment-2.md` (original brief), `ASSIGNMENT_SPEC_ADDENDUM.md` (single source of truth; the former v2 addendum is folded in and removed)
 
 ## Environment
@@ -26,8 +26,8 @@ mvn -Denforcer.skip=true test              # full JUnit suite (JDK 8 or newer)
 mvn test -Dtest=LocalJobRunnerSmokeTest    # in-process MapReduce smoke test
 ```
 
-`EMRDriverTest.mainRuns` is not part of local verification: it calls `EMRDriver.main`, which needs
-valid AWS credentials and launches a real (billed) EMR job flow.
+No test launches an EMR cluster: `EMRDriver` is covered through `buildRequest` only
+(`--dry-run`).
 
 ## AWS credentials: `~/.aws/credentials`
 
@@ -86,7 +86,12 @@ runs with snappy-compressed map output and per-node memory/sort settings (`EMRDr
 | `--instance-count=N`, `--instance-type=T` | Cluster shape (default 9 x `m4.large` = 1 master + 8 core; `instance-count` includes the master) |
 | `--ebs-gb=N` | gp2 volume size per core node, `>= 32` (default `100`) |
 | `--bucket=NAME` | Output bucket (default `dsp-assignment-2-<account-id>`) |
+| `--reducers=N` | `-Dreducers=N` for the step (default `2 x core nodes`; `0` keeps the Hadoop default) |
 | `--dry-run` | Print the `RunJobFlowRequest` without calling AWS |
+
+Invalid flags print the usage and exit with status 2; the step also runs with
+`slowstart=0.8` (`mapreduce.job.reduce.slowstart.completedmaps`) so reducers start
+before every map finishes on the large shuffle stages.
 
 `emr-5.36.0` runs Hadoop 2.10.1, not 2.6.0; the assignment allows another version. Avoid
 `emr-7.x` (JDK 17). The full corpus is one ~122 GB LZO SequenceFile, so a small run needs
@@ -106,14 +111,33 @@ For scale: a 64 MiB slice yields `N = 824,440`; a 1% slice (10 x 116 MiB) yields
 hadoop jar target/dsp-assignment-2-1.0-SNAPSHOT.jar com.dsp.Pipeline <input> <output> <stopwords>
 ```
 
+Directly from the build output (no jar, no cluster), with the classpath Maven resolves:
+
+```bash
+mvn -q -DskipTests package dependency:build-classpath -Dmdep.outputFile=target/cp.txt
+java -cp target/classes:$(cat target/cp.txt) com.dsp.Pipeline \
+  -Dinput.format=text -Dmapreduce.framework.name=local -Dfs.defaultFS=file:/// \
+  "file://$PWD/samples/mock-3gram.tsv" "file:///tmp/pipeline-out" \
+  "file://$PWD/samples/mock-stopwords.txt"
+
+java -cp target/classes:$(cat target/cp.txt) com.dsp.EMRDriver pairs true --dry-run
+java -cp target/classes:$(cat target/cp.txt) com.dsp.LzoPreflight s3://<bucket>/<corpus-path>
+```
+
+`samples/run-local.sh` does the packaging + classpath step and runs **both** Job 1
+implementations with and without the combiner on `samples/mock-3gram.tsv`, printing the
+counters; `com.dsp.LzoPreflight` (run on EMR) prints the SequenceFile key/value classes
+and codec and reads one record, failing if the LZO codec is missing.
+
 Configuration keys (`-Dkey=value`):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `impl.style` | `pairs` | `pairs` \| `stripes`: selects the Job 1, Job 2 and Job 4 variants |
-| `use.combiner` | `true` | Toggles the local combiner aggregation in Jobs 1–2 |
-| `sample.percent` | `100` | Keeps a fixed share of trigrams, selected by hash of the trigram text (for scaled-down runs) |
-| `job2.buckets` | `1` | **Stripes-only** Job 2 shuffle bucket count: the shuffle key is `bucket = key mod buckets`, where key is `r0`, `r1` or (two-sided trigrams) `r0+r1`. Independent of the reducer count (the default hash partitioner still applies); validated `>= 1`. Set it roughly to the reducer count for balanced reducers |
+| `impl.style` | `pairs` | `pairs` \| `stripes`: selects the Job 1 and Job 4 variants, the Job 2 variant (pairs counts records, stripes counts input stripes), and the Job 3 mapper (`pairs` reads `w1 w2 w3<TAB>r0,r1`, `stripes` reads `w1 w2<TAB>w3:r0:r1,...`) |
+| `use.combiner` | `true` | Toggles the local combiner aggregation in **Jobs 1–2 only**; Job 4 always uses its own marker combiner |
+| `sample.percent` | `100` | Keeps a fixed share of trigrams, selected by hash of the trigram text (for scaled-down runs); validated `1..100` |
+| `reducers` | unset | `-Dreducers=N` sets the reduce task count of Jobs 1, 2 and 4 (`N >= 0`; unset/0 keeps the Hadoop default). `EMRDriver` passes `2 x core nodes` |
+| `job2.buckets` | reducer count | **Stripes-only** Job 2 shuffle bucket count: the shuffle key is `bucket = key mod buckets`, where key is `r0`, `r1` or (two-sided trigrams) `r0+r1`. It defaults to the reducer count when `-Dreducers` is set, and an explicit `-Djob2.buckets` wins; validated `>= 1` |
 | `input.format` | `sequence` | `sequence` for the S3 LZO SequenceFiles, `text` for plain-text local samples |
 | `params.path` | unset | Path to a precomputed Job 2 parameter table; when set, Job 2 is skipped and the table is read from this path |
 
@@ -124,29 +148,37 @@ Output layout under `<output>`:
 | `job1_counts/` | `w1 w2 w3 \t r0,r1` (pairs mode) or stripe lines `w1 w2 \t w3:r0:r1,...` (stripes mode) |
 | `job2_params/` | Parameter rows: `r \t N0,N1,T01,T10` (one row per frequency `r`; skipped when `params.path` is set) |
 | `job3_probs/` | Joint deleted-estimation probabilities: `w1 w2 w3 \t P_del(w1 w2 w3)`. Job 3 is map-only, so files are `part-m-*` |
-| `final/` | Deliverable: conditional probabilities `w1 w2 w3 \t P(w3 \| w1 w2)`, sorted by prefix `w1 w2` ascending, then probability descending |
+| `final/` | Deliverable: conditional probabilities `w1 w2 w3 \t P(w3 \| w1 w2)`, sorted by prefix `w1 w2` ascending, then probability descending; written as plain decimals (never exponent notation) |
 
 **Probability contract.** The deliverable in `final/` is the conditional
 `P(w3 \| w1 w2)`. Job 3 emits the joint `P_del(w1 w2 w3)` into `job3_probs`; Job 4 groups
 by prefix, divides each trigram by the prefix sum of the joint probabilities, and writes
 the result to `final/`. Invariant: for every prefix `(w1, w2)`, the emitted probabilities
 of all `w3` sum to 1 — over the trigrams emitted for that prefix; trigrams skipped by the
-0/0 rule in Job 3 have no defined probability and are excluded from the sum. The joint
-estimates remain inspectable in `job3_probs`. (The original spec, `assignment-2.md` line
-72, names the output `P(w1w2w3)`; the conditional reading is the chosen interpretation —
-see `ASSIGNMENT_SPEC_ADDENDUM.md` §6.)
+0/0 rule in Job 3 have no defined probability and are excluded from the sum. `final/` can
+contain **zero-probability rows**: a trigram whose joint estimate is 0 (or underflows to
+0) keeps its row with probability 0, while a prefix whose joint sum is `<= 0` is dropped
+entirely (counter `ZERO_PREFIX_SUM`). The joint estimates remain inspectable in
+`job3_probs`. (The original spec, `assignment-2.md` line 72, names the output
+`P(w1w2w3)`; the conditional reading is the chosen interpretation — see
+`ASSIGNMENT_SPEC_ADDENDUM.md` §6.)
 
-**Fail-fast counters.** `MISSING_PARAMS` (a trigram's parameter row `r` is absent) and
-`DUPLICATE_PARAMS` (two parameter rows for the same `r`; the first value is kept) are hard
-errors: `Pipeline` exits non-zero if either is > 0. They and the other failure counters
-(`BAD_PARAMS_LINE`, `BAD_TRIGRAM_LINE`, `ZERO_DENOMINATOR_PARAMS`) increment at most once
-per map task, so a broken full run fails fast instead of doing one counter update per
-record; only `> 0` is meaningful. `ZERO_PREFIX_SUM` in Job 4 counts prefixes whose joint
-sum is ≤ 0; such prefixes are skipped. `ZERO_DENOMINATOR_TRIGRAMS` in Job 3 counts
-trigrams skipped by the 0/0 rule per trigram — an expected per-record count, not an error.
+**Fail-fast counters.** `Pipeline` exits non-zero when any of these is > 0:
+`MISSING_PARAMS` (a trigram's parameter row `r` is absent), `DUPLICATE_PARAMS` (two
+parameter rows for the same `r`; the first value is kept), `BAD_PARAMS_LINE` (a malformed
+Job 2 parameter row), `BAD_TRIGRAM_LINE` (a malformed Job 1 trigram/stripe row read by
+Job 2 or Job 3) and Job 4's `NON_ONE_TAB`, `NON_THREE_WORDS`, `NON_VALID_PROB` (a
+malformed Job 3 output row). Several of them increment at most once per task (Job 3: once
+per map task), so a broken full run fails fast instead of doing one counter update per
+record; treat them as a signal, only `> 0` is meaningful. `ZERO_DENOMINATOR_PARAMS`
+counts parameter rows with `N0 + N1 == 0` and `ZERO_DENOMINATOR_TRIGRAMS` counts the
+trigrams skipped by the 0/0 rule (per trigram) — both are expected, not errors.
 
 Job 2 emits keys `r0` and `r1` per trigram, plus a zero marker at `r0+r1` only when both
-halves are positive (a one-sided trigram already has that row).
+halves are positive (a one-sided trigram already has that row). The `r in {1,2,3}` keys
+are hot — most types have a small frequency — so without the combiner one reducer (or one
+bucket) can dominate the Job 2 shuffle; the combiner is what makes the statistics runs
+balanced.
 
 ## MapReduce design and memory assumptions
 
@@ -161,9 +193,10 @@ halves are positive (a one-sided trigram already has that row).
   and computes `P_del`; map output is written directly, with no join shuffle.
 - **Job 4 (order + normalization).** Range-partitions on `w1` so concatenated
   `part-r-*` files are globally ordered; groups `(w1, w2)`, normalizes to
-  `P(w3 | w1 w2)` and sorts by probability descending. Pairs uses order inversion (a
-  `+inf` marker per trigram) so the reducer streams with **O(1) memory**; stripes keeps
-  the `w3 -> probability` table for one prefix in memory.
+  `P(w3 | w1 w2)` and sorts by probability descending. Pairs uses order inversion: a
+  `+inf` marker **per prefix** (collapsed per map task by the combiner) plus one real
+  record per trigram, so the reducer streams with **O(1) memory**; stripes keeps the
+  `w3 -> probability` table for one prefix in memory.
 
 Memory assumptions, as required by the brief:
 
@@ -175,14 +208,18 @@ Memory assumptions, as required by the brief:
 - No job materializes a table mapping each frequency `r` to its **list of n-grams**;
   Job 2 holds only four counters per `r`.
 
-The cost of order inversion is documented deliberately: Job 4 emits two map records per
-trigram (a `+inf` total marker and the real record), the price of O(1) reducer memory in
-pairs mode. Once Job 4 has many reducers this costs minutes, not hours.
+The cost of order inversion is documented deliberately: before the combiner, Job 4 emits
+**~2x** the map records — a `+inf` marker per trigram and the real record — and that is
+the price of O(1) reducer memory in pairs mode. The per-map-task combiner collapses the
+markers to at most one per prefix, so the shuffle itself carries roughly one marker per
+prefix per map task instead of one per trigram; once Job 4 has many reducers this costs
+minutes, not hours.
 
 **Sample evidence.** `samples/mock-3gram.tsv` in text mode, both `impl.style` values:
-`N0 = 41`, `N1 = 11`, `N = 52` (ratio 3.7:1), and both modes produce identical `final/`
-output with every prefix summing to 1. The sample is small, so this is recorded evidence,
-not a balance guarantee; the hash split has no hard failure threshold.
+`N0 = 41`, `N1 = 11`, `N = 52` (ratio 3.7:1), and both modes produce `final/` output that
+agrees up to floating-point summation order (not necessarily bit-identical) with every
+prefix summing to 1. The sample is small, so this is recorded evidence, not a balance
+guarantee; the hash split has no hard failure threshold.
 
 ## Four-way statistics and analysis runs
 
@@ -208,6 +245,8 @@ All flags are optional. The useful ones:
 | `--input=URI` | Explicit slice/text input instead of the full corpus (not with `--small`) |
 | `--out-root=DIR` | Local artifact root (default `lab-run`) |
 | `--seed=N`, `--sample-count=N`, `--min-rows=N` | Random-prefix sampling controls (default: random seed, 100, 5) |
+| `--label=NAME` | Local run directory name under `--out-root` (default: generated) |
+| `--build` | Compatibility no-op: a real run always rebuilds the jar and classpath |
 | `--dry-run` | Print the slice plan and `RunJobFlowRequest`; no AWS calls, no download |
 | `--timeout-min=N` | Step wait limit (default 300, enough for the full run) |
 
@@ -225,7 +264,9 @@ never diverge), submits with `EMRDriver`, waits for the `pipeline` step, then do
 
 - `counters.txt` / `counters-all.tsv` — Hadoop counters for Jobs 1–4 (the 4-way
   `MAP_OUTPUT_RECORDS` / `MAP_OUTPUT_BYTES` / `REDUCE_INPUT_GROUPS` statistics)
-- `verification.txt` — sort order, per-prefix sums, final-vs-joint check
+- `verification.txt` — sort order, per-prefix sums, final-vs-joint check (the job3_probs
+  scan; `scripts/analyze-run.py --skip-joint-check` skips that scan on full-scale runs,
+  where the extra pass over `job3_probs/` is too expensive)
 - `sample/sample-prefixes.tsv`, `sample/sample-rows.tsv` — 100 random prefixes with at
   least 5 distinct `w3`, plus all their rows (conditional, joint, `r0`, `r1`)
 - `sample/max-prefix.txt` — the sampled prefix with the most distinct third words
@@ -249,7 +290,11 @@ each run's `counters.txt`:
 `counters-all.tsv` has every counter, so other fields (spilled records, CPU time) can be
 added; the curated file keeps the table above plus `Reduce input records` and
 `Reduce output records`. The combiner rows are the "with/without local aggregation"
-pair required by the brief.
+pair required by the brief. Two unit caveats when reading the table: `Map output bytes`
+is the **uncompressed** map-output size, while `Reduce shuffle bytes` is measured after
+map-output compression (snappy on EMR), so the with/without-combiner comparison is about
+records and bytes in the same column, not equal units across columns. `use.combiner`
+only affects Jobs 1–2; Job 4 keeps its marker combiner in every configuration.
 
 ### Qualitative analysis report (10 bigrams)
 
@@ -266,5 +311,5 @@ ranking. `sample/max-prefix.txt` has the sampled prefix with the most distinct n
 - [ ] analysis report (10 bigrams, top-5 next words)
 - [ ] README with names, IDs, usernames, run instructions, memory assumptions
 
-Output knowledge base (fill in after the full run):
+Output knowledge base (fill in before submission):
 `s3://<bucket>/runs/<run>/final/`.

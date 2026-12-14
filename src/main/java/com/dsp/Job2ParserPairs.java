@@ -11,17 +11,21 @@ import org.apache.hadoop.util.ToolRunner;
 
 import java.io.IOException;
 
-// Job 2, pairs mode: emits the three per-trigram contributions directly. See
-// docs/job2-pairs-algorithm-short.md.
+// Job 2, pairs mode: emits each trigram's contributions (keys r0, r1, and the r0+r1
+// marker for two-sided trigrams) directly, one record per contribution. See
+// Job2Parser.contributions for the single definition of that contract.
 public class Job2ParserPairs extends Job2Parser {
 
-  // Maps one Job 1 trigram line to its contributions (keys r0, r1, and r0+r1 when both are positive).
-  public static class MapperClass extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable> {
+  // Maps one Job 1 trigram line to its contributions (keys r0, r1, and r0+r1 when both
+  // halves are positive).
+  public static class MapperClass
+      extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable> {
     private final LongWritable outKey = new LongWritable();
     private final FreqStatsWritable outValue = new FreqStatsWritable();
 
     @Override
-    public void map(LongWritable offset, Text line, Context context) throws IOException, InterruptedException {
+    public void map(LongWritable offset, Text line, Context context)
+        throws IOException, InterruptedException {
       long r0;
       long r1;
       try {
@@ -42,13 +46,11 @@ public class Job2ParserPairs extends Job2Parser {
         context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
         return;
       }
-      final Context ctx = context;
-      final IOException[] err = new IOException[1];
       contributions(r0, r1, (key, n0, n1, t01, t10) -> {
         try {
           outKey.set(key);
           outValue.set(n0, n1, t01, t10);
-          ctx.write(outKey, outValue);
+          context.write(outKey, outValue);
         } catch (IOException | InterruptedException e) {
           throw new RuntimeException(e);
         }
@@ -57,7 +59,8 @@ public class Job2ParserPairs extends Job2Parser {
   }
 
   // Creates the Job 2 job for Pipeline: reads trigram counts, writes parameter rows.
-  public static Job createJob(Configuration conf, Path trigramCounts, Path output) throws IOException {
+  public static Job createJob(Configuration conf, Path trigramCounts, Path output)
+      throws IOException {
     return new Job2ParserPairs().buildJob(conf, trigramCounts, output);
   }
 
@@ -72,12 +75,14 @@ public class Job2ParserPairs extends Job2Parser {
   }
 
   @Override
-  protected Class<? extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable>> mapperClass() {
+  protected Class<? extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable>>
+      mapperClass() {
     return MapperClass.class;
   }
 
   @Override
-  protected Class<? extends Reducer<LongWritable, FreqStatsWritable, LongWritable, FreqStatsWritable>> reducerClass() {
+  protected Class<? extends Reducer<LongWritable, FreqStatsWritable,
+      LongWritable, FreqStatsWritable>> reducerClass() {
     return SumReducer.class;
   }
 

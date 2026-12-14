@@ -60,11 +60,11 @@ You must provide **two separate implementations** controllable via configuration
 * **Input:** Output of Job 1 (`"w1 w2 w3" \t "r0,r1"`).
 * **Map Phase:**
   * The lecturer’s rule governs: `P_del` uses a **single total frequency** `r = r0 + r1` and one parameter row `r`. `N_r^0`/`N_r^1` are the **exact per-half counts** (types with `r0 == r`, resp. `r1 == r`); `T_r^{01}` = sum of `r1` over types with `r0 == r`; `T_r^{10}` = sum of `r0` over types with `r1 == r`.
-  * For every trigram with counts `(r0, r1)`, emit **three** contributions (`Job2Parser.contributions`; key 0 is never looked up and is skipped):
-    * Key `r0` → `(N^0=1, N^1=0, T^{01}=r1, T^{10}=0)`
-    * Key `r1` → `(0, 1, 0, T^{10}=r0)`
-    * Key `r0 + r1` → `(0, 0, 0, 0)` marker, so row `r` exists for every trigram that Job 3 will look up.
-  * Stripes mode makes the same three adds into per-bucket `StatsStripeWritable`s (bucket = key mod `job2.buckets`).
+  * For every trigram with counts `(r0, r1)`, emit up to **three** contributions (`Job2Parser.contributions`; key 0 is never looked up and is skipped):
+    * Key `r0` → `(N^0=1, N^1=0, T^{01}=r1, T^{10}=0)` (only when `r0 > 0`)
+    * Key `r1` → `(0, 1, 0, T^{10}=r0)` (only when `r1 > 0`)
+    * Key `r0 + r1` → `(0, 0, 0, 0)` marker, **only when `r0 > 0 && r1 > 0`**, so row `r` exists for every trigram that Job 3 will look up. A one-sided trigram (`r0 == 0` or `r1 == 0`) already has that row: its `r0 + r1` equals `r0` or `r1`, the key of one of its half contributions.
+  * Stripes mode makes the same conditional adds into per-bucket `StatsStripeWritable`s (bucket = key mod `job2.buckets`, default 1).
 * **Combiner Phase (Toggleable via `-Duse.combiner=true|false`):**
   * Sum the four statistics element-wise per key `r` locally before shuffle.
 * **Reduce Phase:**
@@ -73,24 +73,24 @@ You must provide **two separate implementations** controllable via configuration
     * `N_r^1`: number of types occurring exactly `r` times in Part 1.
     * `T_r^{01}`: total Part-1 occurrences of the `N_r^0` types.
     * `T_r^{10}`: total Part-0 occurrences of the `N_r^1` types.
-  * **Invariant:** a row `r = r0 + r1` exists for every trigram (marker). Its `N_r^0 + N_r^1` can legitimately be `0` (e.g. a type with `(2,2)` has `r = 4` but nobody has a half count of 4).
+  * **Invariant:** a row `r = r0 + r1` exists for every trigram — from the marker for two-sided trigrams, from the half row for one-sided ones. Its `N_r^0 + N_r^1` can legitimately be `0` (e.g. a type with `(2,2)` has `r = 4` but nobody has a half count of 4).
   * Emit: Key: `LongWritable(r)`, Value: `Text("N_r^0,N_r^1,T_r^{01},T_r^{10}")`.
 
 ---
 
-### **Job 3: Deleted Estimation Probability Calculation (Reduce-Side Join)**
+### **Job 3: Deleted Estimation Probability Calculation (Map-Side Join, Map-Only)**
 * **Input:**
-  1. Trigram counts from Job 1 (`"w1 w2 w3" \t "r0,r1"`).
+  1. Trigram counts from Job 1 (pairs rows `"w1 w2 w3" \t "r0,r1"`, or stripes rows `"w1 w2" \t "w3:r0:r1,..."` — the mapper is chosen by `impl.style`).
   2. Frequency parameter table from Job 2 (`r \t "N_r^0,N_r^1,T_r^{01},T_r^{10}"`), plus total corpus size `N` passed via Hadoop `Configuration`.
-* **Execution Strategy (Reduce-Side Join keyed by `r`):**
-  * Guarantees 100% scalability without storing `r -> list of n-grams` in memory:
-    * Tag Job 2 records with `0` (parameter metadata) and Job 1 trigram records with `1` (data).
-    * Secondary sort by `(r, tag)` so the parameter tuple `(N_r^0, N_r^1, T_r^{01}, T_r^{10})` always arrives first at the Reducer for key `r`.
+* **Execution Strategy (Map-Side Join):**
+  * The parameter table is tiny — one row per distinct frequency `r`, four `long`s per row — so **each mapper loads it in `setup()`** into an in-memory `r -> (N_r^0, N_r^1, T_r^{01}, T_r^{10})` map and closes over it while streaming the Job 1 counts. There is **no reduce-side join, no secondary sort on `(r, tag)` and no reduce partitioner**; `Job3_DeletedEstimation.createJob` sets `setNumReduceTasks(0)`, so map output is written directly as `part-m-*`.
+  * Memory assumption: one parameter row per distinct frequency `r` (a few thousand longs at most). Nothing maps `r` to its **list of n-grams**, which is what makes the join scalable.
   * **One lookup per trigram.** For `w` with `(r0, r1)` let `r = r0 + r1`:
     $$P_{del}(w_1, w_2, w_3) = \frac{T_{r}^{01} + T_{r}^{10}}{N \cdot (N_{r}^0 + N_{r}^1)}$$
   * **0/0 is skipped:** if `N_r^0 + N_r^1 == 0` the trigram gets no probability and increments counter `ZERO_DENOMINATOR_TRIGRAMS` (the row itself increments `ZERO_DENOMINATOR_PARAMS`). This is expected, not an error.
   * **Real errors:** an absent row `r` increments `MISSING_PARAMS`; `Pipeline` fails (returns 1) if it is > 0. Global `N == 0` (empty retained corpus) is a separate hard error.
   * Emit: Key: `Text("w1 w2 w3")`, Value: `DoubleWritable(probability)`.
+  * Failure counters (`BAD_PARAMS_LINE`, `BAD_TRIGRAM_LINE`, `MISSING_PARAMS`, `DUPLICATE_PARAMS`) increment at most once per map task and make `Pipeline` fail; `ZERO_DENOMINATOR_PARAMS` and `ZERO_DENOMINATOR_TRIGRAMS` count the expected 0/0 skips per row and per trigram.
 
 ---
 
@@ -103,11 +103,11 @@ You must provide **two separate implementations** controllable via configuration
   * **Composite Key (`TrigramProbKey implements WritableComparable<TrigramProbKey>`):**
     * Fields: `String w1`, `String w2`, `String w3`, `double probability`.
     * `compareTo()`: (1) `w1` ASC, (2) `w2` ASC, (3) `probability` DESC (`Double.compare(other.probability, this.probability)`), (4) `w3` ASC (tie-breaker).
-  * **Custom Partitioner (`PrefixPartitioner extends Partitioner<TrigramProbKey, NullWritable>`):**
-    * Hashes **only** `(w1, w2)` (`Objects.hash(key.w1, key.w2)`) so all trigrams sharing the same bigram prefix route to the same Reducer.
+  * **Order inversion (one marker per prefix, not per trigram).** For each input trigram the mapper emits a `+inf` marker keyed by the prefix `(w1, w2)` whose value is the trigram's joint probability, plus the real record `(w1, w2, w3, prob)`. The marker sorts first within the prefix, so the Reducer learns the prefix total before the first trigram and can stream — **O(1) reducer memory**. A combiner sums the `+inf` markers of one map task into one marker per prefix (summation is associative), so the shuffle carries at most one marker per prefix per map task instead of one per trigram.
+  * **Partitioner (`PrefixPartitioner extends Partitioner<TrigramProbKey, Text>`):** a **total-order range partition on `w1`**, not a hash of `(w1, w2)` (the value type is `Text`, the probability payload). `RangePartitioning` places boundaries at quantiles of a smoothed English word-initial frequency model over an alphabet that follows `String.compareTo` order: uppercase `A..Z`, then lowercase `a..z`, then every remaining character at or above U+0080. Counting boundaries `<= w1` is therefore monotone in `w1`: keys with the same `w1` share a partition, partition numbers ascend with `w1`, and concatenating `part-r-*` in index order yields global `w1 w2` order. Several boundaries may coincide (empty partitions are allowed).
 * **`stripes` Mode:**
-  * Group by `(w1, w2)` in the Reducer (holding $H_{sum}$ / `w3 -> probability` map in memory), sort entries by `probability` descending, and emit in order.
-* **Final Output Line Format:** `w1 w2 w3 \t <probability>`.
+  * Group by `(w1, w2)` in the Reducer (holding $H_{sum}$ / `w3 -> probability` map in memory), sort entries by `probability` descending, and emit in order; `StripesRangePartitioner` applies the same `w1` range partition to the `Text` prefix key.
+* **Final Output Line Format:** `w1 w2 w3 \t <probability>`, with the probability written as a **plain decimal** (`BigDecimal.stripTrailingZeros().toPlainString()`), never in exponent notation; zero (including `-0.0`) is written as `0`.
 
 ---
 
@@ -136,8 +136,8 @@ You must provide **two separate implementations** controllable via configuration
 
 ### **Member B: Estimation Join, Secondary Sort, EMR Orchestration & Reports (`Jobs 3 & 4` + AWS)**
 * **Core Modules:**
-  * `Job3_DeletedEstimation`: Reduce-side join combining trigram frequencies with `(N_r, T_r)` parameters to compute `P_del`.
-  * `Job4_SecondarySort`: `TrigramProbKey`, `PrefixPartitioner` (`pairs` mode), in-reducer stripe sorting (`stripes` mode), and final output formatting.
+  * `Job3_DeletedEstimation`: map-side join (parameters loaded in mapper `setup()`, map-only job) combining trigram frequencies with `(N_r, T_r)` parameters to compute `P_del`.
+  * `Job4_SecondarySort`: `TrigramProbKey`, `PrefixPartitioner` (total-order range partition on `w1`, `pairs` mode), order-inversion marker + combiner (`pairs`), in-reducer stripe sorting (`stripes` mode), and plain-decimal output formatting.
   * `EMRDriver` (Main Orchestrator): Single-command step-chaining runner configuring S3 intermediate paths, passing Hadoop Counters (`N`) from Job 1 to Job 3, and handling cleanup/error logging.
 * **Cloud Execution & Analysis:**
   * Configure AWS EMR cluster (`Hadoop 2.6.0`, `M4Large`, Master + Core EC2 instances, S3 buckets, IAM/credentials, JAR packaging).
@@ -178,7 +178,7 @@ Extract from Hadoop job logs/counters (`MAP_OUTPUT_RECORDS`, `MAP_OUTPUT_BYTES` 
 
 ### Resolved (recorded decisions)
 1. **50/50 Split Granularity — resolved:** per input line, `part = (ngram + "\t" + year).hashCode() & 1`; the whole line’s `occurrences` goes to that part.
-2. **Definition of `r` in `P_del` — resolved (lecturer):** single total `r = r0 + r1`; `N_r^0/N_r^1` exact per-half counts. Job 2 emits three contributions per trigram (keys `r0`, `r1`, and a marker at `r0+r1`); Job 3 does one lookup at `r`.
+2. **Definition of `r` in `P_del` — resolved (lecturer):** single total `r = r0 + r1`; `N_r^0/N_r^1` exact per-half counts. Job 2 emits the half contributions at `r0`/`r1` and, only for two-sided trigrams, the `(0,0,0,0)` marker at `r0+r1`; Job 3 does one map-side lookup at `r`.
 3. **Stop Words Rule — resolved:** filter if **any** of `w1`, `w2`, `w3` is a stop word (case-insensitive); no prefix-only option.
 4. **Zero denominator — resolved (lecturer):** `N_r^0 + N_r^1 = 0` does happen for ordinary high-`r` trigrams. Such trigrams are **skipped** and counted in `ZERO_DENOMINATOR_TRIGRAMS`. An absent row is `MISSING_PARAMS` (error, pipeline fails); global `N == 0` is a separate hard error.
 5. **Output Probability Type — resolved:** the deliverable is the **conditional** `P(w3 | w1 w2)`, normalized per prefix in Job 4. Job 3 keeps emitting the joint `P_del(w1 w2 w3)` into `job3_probs`; Job 4 groups by prefix `(w1, w2)`, divides each trigram's probability by the prefix sum, and writes the result to `final/`. Invariant: for every prefix, the emitted probabilities of all `w3` sum to 1 — over the trigrams emitted for that prefix (trigrams skipped by the 0/0 rule are excluded). The joint estimates remain inspectable in `job3_probs`. (The original spec, `assignment-2.md` line 72, names the output `P(w1w2w3)`; the conditional reading is the chosen interpretation.)

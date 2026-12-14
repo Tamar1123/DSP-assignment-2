@@ -18,9 +18,10 @@ import java.util.TreeMap;
 // Job 2, stripes mode: reads Job 1 stripes output ("w1 w2<TAB>w3:r0:r1,..."), one
 // prefix per line. Instead of one record per key, the shuffle carries a stripe
 // (StatsStripeWritable) keyed by bucket = key mod job2.buckets, where key is r0, r1 or
-// r0+r1 (the zero marker at r0+r1 is emitted only when both halves are positive). The combiner and reducer merge those stripes element-wise; the reducer alone
-// flattens the final map into the Job 3 parameter rows "key<TAB>N0,N1,T01,T10", sorted
-// by key. Shared logic (contributions, merge-into-table) lives in Job2Parser.
+// r0+r1 (the marker at r0+r1 is emitted only when both halves are positive). The
+// combiner and reducer merge those stripes element-wise; the reducer alone flattens the
+// final map into the Job 3 parameter rows "key<TAB>N0,N1,T01,T10", sorted by key.
+// Shared logic (contributions, merge-into-table) lives in Job2Parser.
 public class Job2ParserStripes extends Job2Parser {
 
   // Maps one prefix stripe line to at most one stripe per touched bucket. The local
@@ -119,7 +120,8 @@ public class Job2ParserStripes extends Job2Parser {
   }
 
   // Creates the Job 2 job for Pipeline: reads stripes trigram counts, writes parameter rows.
-  public static Job createJob(Configuration conf, Path trigramCounts, Path output) throws IOException {
+  public static Job createJob(Configuration conf, Path trigramCounts, Path output)
+      throws IOException {
     return new Job2ParserStripes().buildJob(conf, trigramCounts, output);
   }
 

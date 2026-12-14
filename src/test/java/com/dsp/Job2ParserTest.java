@@ -11,7 +11,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.apache.hadoop.conf.Configuration;
@@ -108,8 +110,10 @@ class Job2ParserTest {
         assertNull(job.getCombinerClass());
     }
 
+    // A two-sided trigram emits one row per half plus the r0+r1 marker; see
+    // markerOnlyWhenBothHalvesPositive for the one-sided case.
     @Test
-    void contributionsEmitsThreeKeysPerTrigram() {
+    void contributionsEmitOneRowPerHalfAndTheTwoSidedMarker() {
         List<String> emitted = new ArrayList<>();
         Job2Parser.contributions(1, 2, (key, n0, n1, t01, t10) ->
                 emitted.add(key + "=" + n0 + "," + n1 + "," + t01 + "," + t10));
@@ -145,6 +149,43 @@ class Job2ParserTest {
             Job2Parser.contributions(oneSided[0], oneSided[1], (key, n0, n1, t01, t10) ->
                     emitted.add(key + "=" + n0 + "," + n1 + "," + t01 + "," + t10));
             assertEquals(1, emitted.size(), "one-sided " + Arrays.toString(oneSided));
+        }
+    }
+
+    // The invariant behind the conditional marker: Job 3 looks every trigram up at
+    // r = r0 + r1, so Job 2 must emit a row at that key for every (r0, r1) with
+    // r0 + r1 > 0 -- from the half rows for one-sided trigrams, from the marker for
+    // two-sided ones. Both modes must satisfy it with and without the combiner.
+    @Test
+    void everyLookupFrequencyHasARow() throws Exception {
+        List<long[]> counts = new ArrayList<>();
+        StringBuilder pairsInput = new StringBuilder();
+        StringBuilder stripesInput = new StringBuilder();
+        int id = 0;
+        for (long r0 = 0; r0 <= 4; r0++) {
+            for (long r1 = 0; r1 <= 4; r1++) {
+                if (r0 + r1 == 0) {
+                    continue;
+                }
+                String w = "w" + (id++);
+                counts.add(new long[] {r0, r1});
+                pairsInput.append(w).append(" x y\t").append(r0).append(',').append(r1).append('\n');
+                stripesInput.append(w).append(" x\ty:").append(r0).append(':').append(r1).append('\n');
+            }
+        }
+        for (boolean pairsMode : new boolean[] {true, false}) {
+            String input = pairsMode ? pairsInput.toString() : stripesInput.toString();
+            for (boolean combiner : new boolean[] {true, false}) {
+                Set<Long> rows = new HashSet<>();
+                for (String line : runLocal(pairsMode, combiner, input, new Job[1])) {
+                    rows.add(Long.parseLong(line.split("\t")[0]));
+                }
+                for (long[] r : counts) {
+                    assertTrue(rows.contains(r[0] + r[1]),
+                            "missing row " + (r[0] + r[1]) + " for r0,r1=" + Arrays.toString(r)
+                                    + " (pairs=" + pairsMode + ", combiner=" + combiner + ")");
+                }
+            }
         }
     }
 

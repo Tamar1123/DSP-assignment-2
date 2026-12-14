@@ -74,8 +74,10 @@ class RangePartitionerTest {
 
     @Test
     void sixteenPartitionsAreRoughlyBalancedByTheWeightModel() {
-        // Independent word-initial model: smoothed/capped English estimates; uppercase is
-        // 10% of lowercase frequency, and non-ASCII letters have a small residual share.
+        // Validates the weight model only: the shares below are recomputed from the same
+        // weights RangePartitioning uses, so this says the quantile placement is sane, not
+        // that real corpus data is balanced. Smoothed/capped English estimates; uppercase
+        // is 10% of lowercase frequency, non-ASCII letters have a small residual share.
         double[] lowercase = {
             7.0, 3.6, 4.8, 6.3, 3.3, 4.2, 4.0, 7.0, 7.0, 2.15, 2.8, 6.0, 6.4,
             4.3, 4.7, 6.3, 2.03, 4.8, 7.0, 7.0, 3.5, 3.0, 7.0, 2.03, 3.6, 2.05

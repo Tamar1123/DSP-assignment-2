@@ -3,7 +3,7 @@ package com.dsp;
 import java.util.Arrays;
 
 // Single entry point for cluster steps, so the step never depends on the jar's manifest
-// Main-Class (which is the launcher, EMRDriver).
+// Main-Class (which is com.dsp.Pipeline).
 //   java -cp <jar>:$(hadoop classpath) com.dsp.Main preflight <s3 path>
 //   java -cp <jar>:$(hadoop classpath) com.dsp.Main pairs|stripes <input> <output> <stopwords>
 public class Main {
