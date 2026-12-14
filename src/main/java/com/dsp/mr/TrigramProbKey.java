@@ -9,7 +9,7 @@ import org.apache.hadoop.io.WritableComparable;
 public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
     private String w1, w2, w3;
     private double probability;
-    
+
     public TrigramProbKey() {}
 
     public TrigramProbKey(String w1, String w2, String w3, double probability) {
@@ -70,20 +70,20 @@ public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
         return Integer.compare(a.length() - i, b.length() - j);
     }
 
-	public String getW1() {
+    public String getW1() {
         return w1;
-	}
+    }
 
-	public String getW2() {
-        return w2; 
-	}
+    public String getW2() {
+        return w2;
+    }
 
     public String getW3() {
-        return w3; 
-	}
+        return w3;
+    }
 
     public double getProbability() {
         return probability;
     }
-    
+
 }

@@ -76,7 +76,7 @@ public class Job4_SecondarySort {
     }
 
     public static class StripesMapper extends Mapper<LongWritable, Text, Text, Text> {
-        @Override 
+        @Override
         protected void map(LongWritable key, Text value, Context context)
             throws IOException, InterruptedException {
                 String line = value.toString().trim();
@@ -97,7 +97,7 @@ public class Job4_SecondarySort {
                 double prob;
                 try {
                     prob = Double.parseDouble(parts[1].trim());
-                }  
+                }
                 catch (NumberFormatException e){
                     context.getCounter(Counters.NON_VALID_PROB).increment(1);
                     return;
@@ -111,7 +111,7 @@ public class Job4_SecondarySort {
                     new Text(words[0] + " " + words[1]),
                     new Text(words[2] + "\t" + prob)
                 );
-        }      
+        }
     }
 
     public static class StripesReducer extends Reducer<Text, Text, Text, Text> {
@@ -156,7 +156,7 @@ public class Job4_SecondarySort {
 
     public static class PairsMapper extends Mapper<LongWritable, Text, TrigramProbKey, Text> {
 
-        @Override 
+        @Override
         protected void map(LongWritable key, Text value, Context context)
             throws IOException, InterruptedException {
                 String line = value.toString().trim();
@@ -177,7 +177,7 @@ public class Job4_SecondarySort {
                 double prob;
                 try {
                     prob = Double.parseDouble(parts[1].trim());
-                }  
+                }
                 catch (NumberFormatException e){
                     context.getCounter(Counters.NON_VALID_PROB).increment(1);
                     return;
@@ -198,7 +198,7 @@ public class Job4_SecondarySort {
                     new TrigramProbKey(words[0], words[1], words[2], prob),
                     new Text("")
                 );
-            }        
+            }
     }
 
     // Collapses the per-trigram marker records of one prefix into a single marker sum

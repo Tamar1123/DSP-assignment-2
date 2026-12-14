@@ -39,14 +39,14 @@ public class Pipeline extends Configured implements Tool {
         String impl = getConf().get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
         String ready = getConf().get("params.path");
         System.out.println("impl = " + impl);
-        Path counts = new Path(args[1], "job1_counts"); 
+        Path counts = new Path(args[1], "job1_counts");
         Path params = (ready != null) ? new Path(ready) : new Path(args[1], "job2_params");
         Path probs = new Path(args[1], "job3_probs");
         Path result = new Path(args[1], "final");
         int reducers = reducers(getConf());
         Job job1 = createJob1(getConf(), new Path(args[0]), counts, args[2]);
         Job job2 = (ready != null) ? null : createJob2(getConf(), counts, params);
-        if (!job1.waitForCompletion(true)) {             
+        if (!job1.waitForCompletion(true)) {
             return 1;
         }
         long n0 = job1.getCounters().findCounter(NgramParser.Counters.TOTAL_N0).getValue();
@@ -238,5 +238,5 @@ public class Pipeline extends Configured implements Tool {
         applyReducers(job, reducers);
         return job;
     }
-    
+
 }
