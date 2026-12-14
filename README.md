@@ -160,12 +160,22 @@ All flags are optional. The useful ones:
 
 | Flag | Meaning |
 |---|---|
-| `--small` | Reduced load: `sample.percent=5` |
-| `--percent=N` | Explicit `sample.percent` (overrides `--small`) |
-| `--input=URI` | Slice/text input instead of the full corpus |
+| `--small` | **True ~5% load**: runs on block-aligned slices totalling ~5% of the corpus bytes (10 spread regions by default), with `sample.percent=100` |
+| `--small-regions=N` | Number of spread slices for `--small` (default 10) |
+| `--small-input=URI` | Reuse a prebuilt slice file/directory and skip building |
+| `--rebuild-small` | Rebuild the `--small` slices even if they already exist |
+| `--percent=N` | Record-level `sample.percent` hash filter; **does not reduce the input scan** |
+| `--input=URI` | Explicit slice/text input instead of the full corpus (not with `--small`) |
 | `--out-root=DIR` | Local artifact root (default `lab-run`) |
 | `--seed=N`, `--sample-count=N`, `--min-rows=N` | Random-prefix sampling controls (default: random seed, 100, 5) |
-| `--dry-run` | Print the `RunJobFlowRequest`; no AWS calls, no download |
+| `--dry-run` | Print the slice plan and `RunJobFlowRequest`; no AWS calls, no download |
+
+`--small` is the load flag. It builds `N` block-aligned slices from spread offsets of the
+122.3 GB corpus (5% ≈ 5,830 MiB, e.g. 10 × 583 MiB), uploads them under
+`s3://<bucket>/lab-input/3gram-small-5pct-.../`, and passes that directory as the input.
+`sample.percent` only filters records *after* they have been read, so it cannot shorten
+the scan; that is why `--small` uses real slices. Do not combine `--small` with
+`--percent=5` — the two multiply (~0.25% of the corpus).
 
 A real run builds the jar/classpath if needed, submits with `EMRDriver`, waits for the
 `pipeline` step, then downloads `job1_counts/`, `job2_params/`, `job3_probs/`, `final/`,

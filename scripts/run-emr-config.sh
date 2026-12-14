@@ -10,6 +10,10 @@
 # A run submits the Pipeline job with EMRDriver, waits for the step, downloads the
 # four job outputs plus the step logs, extracts the Hadoop counters, verifies the
 # final knowledge base, and samples 100 qualifying prefixes.
+#
+# --small is a true load reduction: it reads only ~5% of the corpus bytes, taken
+# as several block-aligned slices from spread offsets. --percent (sample.percent)
+# remains the record-level hash filter and does NOT reduce the input scan.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
@@ -17,6 +21,12 @@ ROOT=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd)
 cd "$ROOT"
 
 JAR=target/dsp-assignment-2-1.0-SNAPSHOT.jar
+CORPUS_BUCKET=datasets.elasticmapreduce
+CORPUS_KEY=ngrams/books/20090715/eng-us-all/3gram/data
+# Fallback for --dry-run only; real runs query the object size.
+CORPUS_BYTES=122328606063
+SMALL_PERCENT=5
+SMALL_REGIONS=10
 
 usage() {
     cat <<EOF
@@ -25,9 +35,13 @@ usage: $(basename "$0") [flags]
 The wrapper fixes impl.style and use.combiner. All flags are optional.
 
 Load:
-  --small                 reduced load: sample.percent=5
-  --percent=N             explicit sample.percent (overrides --small), 1..100
-  --input=URI             input override (slice, or text with -Dinput.format=text)
+  --small                 TRUE 5% load: run on ~5% of the corpus bytes
+                          (block-aligned slices from spread offsets; default 10 regions)
+  --small-regions=N       number of spread slices for --small (default 10)
+  --small-input=URI       reuse a prebuilt slice file/directory, skip building
+  --rebuild-small         rebuild the --small slices even if they already exist
+  --percent=N             record-level sample.percent (does NOT reduce input scan)
+  --input=URI             explicit input override (slice or text); not with --small
 
 Output / analysis:
   --out-root=DIR          local artifact root (default: lab-run)
@@ -48,7 +62,7 @@ EMR:
 
 Other:
   --build                 force a Maven rebuild before launching
-  --dry-run               print the RunJobFlowRequest; no AWS calls, no download
+  --dry-run               print the slice plan and RunJobFlowRequest; no AWS calls
   -h, --help              this help
 EOF
 }
@@ -67,7 +81,10 @@ case "$IMPL" in pairs|stripes) ;; *) die "impl must be pairs or stripes, got: $I
 case "$COMBINER" in true|false) ;; *) die "combiner must be true or false, got: $COMBINER" ;; esac
 
 percent_value=
-small_seen=false
+use_small=false
+small_regions=$SMALL_REGIONS
+small_input=
+rebuild_small=false
 out_root=lab-run
 label=
 seed=
@@ -76,14 +93,19 @@ min_rows=5
 timeout_min=180
 dry_run=false
 force_build=false
+bucket_opt=
+input_opt=
 driver_flags=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --small)                 small_seen=true ;;
+        --small)                 use_small=true ;;
+        --small-regions=*)       small_regions=${1#*=} ;;
+        --small-input=*)         small_input=${1#*=} ;;
+        --rebuild-small)         rebuild_small=true ;;
         --percent=*)             percent_value=${1#*=} ;;
-        --input=*)               driver_flags+=("$1") ;;
-        --bucket=*)              driver_flags+=("$1") ;;
+        --input=*)               input_opt=${1#*=} ;;
+        --bucket=*)              bucket_opt=${1#*=}; driver_flags+=("$1") ;;
         --release=*)             driver_flags+=("$1") ;;
         --instance-count=*)      driver_flags+=("$1") ;;
         --instance-type=*)       driver_flags+=("$1") ;;
@@ -106,14 +128,20 @@ done
 
 if [ -n "$percent_value" ]; then
     percent=$percent_value
-elif [ "$small_seen" = true ]; then
-    percent=5
 else
     percent=100
 fi
 
+if [ "$use_small" = true ] && [ -n "$input_opt" ]; then
+    die "--small and --input are mutually exclusive"
+fi
+if [ -n "$small_input" ] && { [ "$use_small" = true ] || [ -n "$input_opt" ]; }; then
+    die "--small-input cannot be combined with --small or --input"
+fi
 case "$percent" in ''|*[!0-9]*) die "--percent must be an integer, got: $percent" ;; esac
 [ "$percent" -ge 1 ] && [ "$percent" -le 100 ] || die "--percent must be in 1..100, got: $percent"
+case "$small_regions" in ''|*[!0-9]*) die "--small-regions must be an integer" ;; esac
+[ "$small_regions" -ge 1 ] || die "--small-regions must be >= 1"
 case "$sample_count" in ''|*[!0-9]*) die "--sample-count must be an integer" ;; esac
 case "$min_rows" in ''|*[!0-9]*) die "--min-rows must be an integer" ;; esac
 case "$timeout_min" in ''|*[!0-9]*) die "--timeout-min must be an integer" ;; esac
@@ -122,6 +150,9 @@ case "$timeout_min" in ''|*[!0-9]*) die "--timeout-min must be an integer" ;; es
 
 if [ -z "$label" ]; then
     label="$IMPL-combiner-$COMBINER-${percent}pct-$(date +%s)"
+    if [ "$use_small" = true ]; then
+        label="$IMPL-combiner-$COMBINER-small${SMALL_PERCENT}pct-$(date +%s)"
+    fi
 fi
 out="$out_root/$label"
 mkdir -p "$out/logs" "$out/s3-output"
@@ -135,6 +166,21 @@ step=
 input_uri=
 run_s3=
 status=starting
+actual_seed=
+
+load=full
+if [ "$use_small" = true ] || [ -n "$small_input" ]; then
+    load=small
+elif [ "$percent" -lt 100 ]; then
+    load=percent-only
+fi
+
+default_input="full corpus"
+if [ "$load" = small ]; then
+    default_input="<small input: resolving>"
+elif [ "$load" = percent-only ]; then
+    default_input="<full corpus, ${percent}% record filter>"
+fi
 
 write_run_meta() {
     cat > "$run_txt" <<EOF
@@ -142,7 +188,8 @@ impl=$IMPL
 combiner=$COMBINER
 percent=$percent
 sample_percent=$percent
-input=${input_uri:-<driver default: full corpus>}
+load=$load
+input=${input_uri:-$default_input}
 bucket=${bucket:-<account-derived>}
 cluster=${cluster:-}
 step=${step:-}
@@ -156,6 +203,74 @@ min_rows=$min_rows
 sample_seed=${actual_seed:-}
 EOF
 }
+
+account_bucket() {
+    if [ -n "$bucket_opt" ]; then
+        printf '%s' "$bucket_opt"
+    else
+        aws sts get-caller-identity --query Account --output text
+    fi
+}
+
+# Plan the --small input: several ~equal block-aligned slices spread across the object.
+# Sets: small_bucket, small_prefix, small_part_mib, small_input, small_total_mib.
+plan_small() {
+    local corpus_bytes=$1
+    local total_bytes=$(( corpus_bytes * SMALL_PERCENT / 100 ))
+    small_part_mib=$(( total_bytes / small_regions / 1024 / 1024 ))
+    [ "$small_part_mib" -ge 1 ] || die "--small slices would be smaller than 1 MiB"
+    small_total_mib=$(( small_part_mib * small_regions ))
+    small_prefix="lab-input/3gram-small-${SMALL_PERCENT}pct-${small_regions}r-${small_part_mib}mib"
+    small_input="s3://$small_bucket/$small_prefix/"
+}
+
+build_small_slices() {
+    local corpus_bytes=$1
+    echo "[small] building ${small_regions} x ${small_part_mib} MiB slices (${small_total_mib} MiB total)"
+    local i start out key uri
+    for i in $(seq 0 $(( small_regions - 1 ))); do
+        printf -v key '%s/part-%02d.seq' "$small_prefix" "$i"
+        uri="s3://$small_bucket/$key"
+        if [ "$rebuild_small" = false ] \
+                && aws s3api head-object --bucket "$small_bucket" --key "$key" >/dev/null 2>&1; then
+            echo "[small] reuse $uri"
+            continue
+        fi
+        # Middle of band i, shifted back by half a slice, clamped at 0.
+        start=$(( corpus_bytes * (2 * i + 1) / (2 * small_regions) - small_part_mib * 1024 * 1024 / 2 ))
+        [ "$start" -ge 0 ] || start=0
+        out="/tmp/dsp-small-${label}-part-$(printf '%02d' "$i").seq"
+        python3 "$SCRIPT_DIR/make-corpus-slice.py" \
+            --bucket "$CORPUS_BUCKET" --key "$CORPUS_KEY" \
+            --start "$start" --size-mib "$small_part_mib" \
+            --output "$out" --upload "$uri"
+        rm -f "$out"
+    done
+}
+
+if [ "$use_small" = true ]; then
+    if [ "$dry_run" = true ]; then
+        small_bucket=${bucket_opt:-dsp-assignment-2-000000000000}
+        plan_small "$CORPUS_BYTES"
+        echo "[dry-run] small plan: ${small_regions} slices x ${small_part_mib} MiB (${small_total_mib} MiB total)"
+        echo "[dry-run] small input: $small_input"
+    else
+        small_bucket=$(account_bucket)
+        corpus_bytes=$(aws s3api head-object --bucket "$CORPUS_BUCKET" --key "$CORPUS_KEY" \
+            --query ContentLength --output text)
+        plan_small "$corpus_bytes"
+        build_small_slices "$corpus_bytes"
+    fi
+    input_uri=$small_input
+    driver_flags+=("--input=$small_input")
+elif [ -n "$small_input" ]; then
+    input_uri=$small_input
+    driver_flags+=("--input=$small_input")
+elif [ -n "$input_opt" ]; then
+    input_uri=$input_opt
+    driver_flags+=("--input=$input_opt")
+fi
+
 write_run_meta
 
 need_build=$force_build
@@ -260,7 +375,6 @@ done
 
 if [ ! -s "$out/s3-output/final/part-r-00000" ]; then
     echo "[error] final output was not downloaded; cannot analyze" >&2
-    [ "$step_failed" = true ] && exit 1
     exit 1
 fi
 
