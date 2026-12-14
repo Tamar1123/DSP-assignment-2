@@ -29,6 +29,7 @@ public class Job4_SecondarySort {
         String impl = conf.get(IMPL_KEY, IMPL_PAIRS);
         if (IMPL_STRIPES.equals(impl)) {
             job.setMapperClass(StripesMapper.class);
+            job.setPartitionerClass(StripesRangePartitioner.class);
             job.setReducerClass(StripesReducer.class);
             job.setMapOutputKeyClass(Text.class);
             job.setMapOutputValueClass(Text.class);
