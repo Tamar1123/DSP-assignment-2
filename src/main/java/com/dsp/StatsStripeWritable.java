@@ -11,8 +11,8 @@ import java.util.TreeMap;
 import org.apache.hadoop.io.Writable;
 
 // A stripe for the Job 2 stripes shuffle: statistic key -> its four statistics.
-// The map is keyed by the same keys Job2Parser.contributions emits (r0, r1 and r0+r1)
-// and holds at most one entry per distinct key. Entries are kept sorted by key, so
+// The map is keyed by the same keys Job2Parser.contributions emits (r0, r1, and r0+r1
+// when both are positive) and holds at most one entry per distinct key. Entries are kept sorted by key, so
 // serialization is deterministic. The stripe owns
 // its values: add()/merge() always accumulate into stripe-owned objects, so a reused
 // input object is never retained by reference.
@@ -23,7 +23,7 @@ public class StatsStripeWritable implements Writable {
   public StatsStripeWritable() {
   }
 
-  // Adds one trigram's three contributions (keys r0, r1, r0+r1).
+  // Adds one trigram's contributions (keys r0, r1, and r0+r1 when both are positive).
   public void add(long r0, long r1) {
     Job2Parser.contributions(r0, r1, (key, n0, n1, t01, t10) -> {
       FreqStatsWritable acc = stats.get(key);

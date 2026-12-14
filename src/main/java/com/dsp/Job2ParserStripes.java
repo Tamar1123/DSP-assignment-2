@@ -17,7 +17,7 @@ import java.util.TreeMap;
 // Job 2, stripes mode: reads Job 1 stripes output ("w1 w2<TAB>w3:r0:r1,..."), one
 // prefix per line. Instead of one record per key, the shuffle carries a stripe
 // (StatsStripeWritable) keyed by bucket = key mod job2.buckets, where key is r0, r1 or
-// r0+r1. The combiner and reducer merge those stripes element-wise; the reducer alone
+// r0+r1 (the zero marker at r0+r1 is emitted only when both halves are positive). The combiner and reducer merge those stripes element-wise; the reducer alone
 // flattens the final map into the Job 3 parameter rows "key<TAB>N0,N1,T01,T10", sorted
 // by key. Shared logic (contributions, merge-into-table) lives in Job2Parser.
 public class Job2ParserStripes extends Job2Parser {
@@ -65,23 +65,10 @@ public class Job2ParserStripes extends Job2Parser {
           context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
           continue;
         }
-        for (long key : new long[] {r0, r1, r0 + r1}) {
-          if (key == 0) {
-            continue;
-          }
-          int bucket = (int) (key % buckets);
-          if (!stripes.containsKey(bucket)) {
-            stripes.put(bucket, new StatsStripeWritable());
-          }
-        }
-        // Each key's contribution goes to the stripe of its own bucket.
-        final Map<Integer, StatsStripeWritable> st = stripes;
-        final int nb = buckets;
-        contributions(r0, r1, (key, n0, n1, t01, t10) -> {
-          StatsStripeWritable one = new StatsStripeWritable();
-          one.addRaw(key, n0, n1, t01, t10);
-          st.get((int) (key % nb)).merge(one);
-        });
+        // Each key's contribution goes to the stripe of its own bucket, created on demand.
+        contributions(r0, r1, (key, n0, n1, t01, t10) ->
+            stripes.computeIfAbsent((int) (key % buckets), b -> new StatsStripeWritable())
+                .addRaw(key, n0, n1, t01, t10));
       }
       for (Map.Entry<Integer, StatsStripeWritable> e : stripes.entrySet()) {
         outKey.set(e.getKey());

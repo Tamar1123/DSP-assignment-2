@@ -11,7 +11,7 @@ import org.apache.hadoop.io.Writable;
 // Job2Parser.contributions emits, for a trigram with half counts (r0, r1):
 //   key r0    -> n0 += 1, t01 += r1
 //   key r1    -> n1 += 1, t10 += r0
-//   key r0+r1 -> zero marker, so the row for the total always exists
+//   key r0+r1 -> zero marker, only when r0 > 0 && r1 > 0 (one-sided totals already have a row)
 // Hence, at a key k:
 //   n0  = N_k^0  : trigram types with r0 == k
 //   n1  = N_k^1  : trigram types with r1 == k

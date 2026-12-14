@@ -205,7 +205,7 @@ class PipelineEndToEndTest {
     void job3OutputHoldsHandComputedProbabilities(String impl) throws Exception {
         java.nio.file.Path output = runPipeline(impl, true);
 
-        List<String> lines = Files.readAllLines(output.resolve("job3_probs/part-r-00000"), StandardCharsets.UTF_8);
+        List<String> lines = Files.readAllLines(output.resolve("job3_probs/part-m-00000"), StandardCharsets.UTF_8);
         assertProbabilities(lines, EXPECTED_P_DEL);
         for (String line : lines) {
             assertFalse(line.startsWith(SKIPPED_TRIGRAM + "\t"), "0/0 trigram must be skipped: " + line);

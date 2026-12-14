@@ -15,7 +15,7 @@ import java.io.IOException;
 // docs/job2-pairs-algorithm-short.md.
 public class Job2ParserPairs extends Job2Parser {
 
-  // Maps one Job 1 trigram line to its three contributions (keys r0, r1, r0+r1).
+  // Maps one Job 1 trigram line to its contributions (keys r0, r1, and r0+r1 when both are positive).
   public static class MapperClass extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable> {
     private final LongWritable outKey = new LongWritable();
     private final FreqStatsWritable outValue = new FreqStatsWritable();

@@ -33,8 +33,8 @@ class StatsStripeWritableTest {
     void addAccumulatesContributionsPerTotal() {
         StatsStripeWritable stripe = new StatsStripeWritable();
         stripe.add(1, 2); // k1 (1,0,2,0); k2 (0,1,0,1); k3 marker
-        stripe.add(2, 0); // k2 (1,0,0,0); k2 marker
-        stripe.add(0, 4); // k4 (0,1,0,0); k4 marker
+        stripe.add(2, 0); // k2 (1,0,0,0); no marker (one-sided)
+        stripe.add(0, 4); // k4 (0,1,0,0); no marker (one-sided)
         stripe.add(0, 0); // nothing
 
         Map<Long, FreqStatsWritable> stats = stripe.getStats();
@@ -43,6 +43,15 @@ class StatsStripeWritableTest {
         assertEquals(new FreqStatsWritable(1, 1, 0, 1), stats.get(2L));
         assertEquals(new FreqStatsWritable(0, 0, 0, 0), stats.get(3L));
         assertEquals(new FreqStatsWritable(0, 1, 0, 0), stats.get(4L));
+    }
+
+    // One-sided trigrams add no zero marker: the stripe holds only the half-keys.
+    @Test
+    void oneSidedAddHasNoMarkerEntry() {
+        StatsStripeWritable stripe = new StatsStripeWritable();
+        stripe.add(2, 0);
+        assertEquals(1, stripe.getStats().size());
+        assertEquals(new FreqStatsWritable(1, 0, 0, 0), stripe.getStats().get(2L));
     }
 
     @Test
@@ -60,8 +69,8 @@ class StatsStripeWritableTest {
         dest.add(1, 2); // k1 (1,0,2,0); k2 (0,1,0,1); k3 marker
 
         StatsStripeWritable other = new StatsStripeWritable();
-        other.add(2, 0); // k2 (1,0,0,0); k2 marker
-        other.add(0, 1); // k1 (0,1,0,0); k1 marker
+        other.add(2, 0); // k2 (1,0,0,0); no marker (one-sided)
+        other.add(0, 1); // k1 (0,1,0,0); no marker (one-sided)
 
         dest.merge(other);
         assertEquals(new FreqStatsWritable(1, 1, 2, 0), dest.getStats().get(1L));

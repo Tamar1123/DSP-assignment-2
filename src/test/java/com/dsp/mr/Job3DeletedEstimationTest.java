@@ -1,6 +1,7 @@
 package com.dsp.mr;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,18 +53,18 @@ class Job3DeletedEstimationTest {
         "5\t0,0,0,0"       // N0+N1 == 0: ignored (no probability)
     );
 
-    private Job runJob(int reducers) throws Exception {
-        return runJob(reducers, 4L);
+    private Job runJob() throws Exception {
+        return runJob(4L);
     }
 
-    private Job runJob(int reducers, long n) throws Exception {
-        return runJob(reducers, n, JOB2_LINES);
+    private Job runJob(long n) throws Exception {
+        return runJob(n, JOB2_LINES);
     }
 
     // Each list is written as its own params input file. Job 3 reads the directory
     // during mapper setup, in sorted path order, so the first duplicate row is stable.
     @SuppressWarnings("unchecked")
-    private Job runJob(int reducers, long n, List<String>... paramFiles) throws Exception {
+    private Job runJob(long n, List<String>... paramFiles) throws Exception {
         java.nio.file.Path job1Dir = Files.createDirectories(tmp.resolve("job1"));
         java.nio.file.Path job2Dir = Files.createDirectories(tmp.resolve("job2"));
         Files.write(job1Dir.resolve("part-r-00000"), JOB1_LINES, StandardCharsets.UTF_8);
@@ -82,17 +83,16 @@ class Job3DeletedEstimationTest {
             new Path(tmp.resolve("out").toUri()),
             n
         );
-        job.setNumReduceTasks(reducers);
         assertTrue(job.waitForCompletion(true));
         return job;
     }
 
-    // All part-r-* files, sorted (order between trigrams of the same r is not defined)
+    // All part-m-* files (Job 3 is map-only), sorted (order between trigrams is not defined)
     private List<String> readOutput() throws Exception {
         List<String> lines = new ArrayList<>();
         try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(tmp.resolve("out"))) {
             for (java.nio.file.Path f : (Iterable<java.nio.file.Path>) files::iterator) {
-                if (f.getFileName().toString().startsWith("part-r-")) {
+                if (f.getFileName().toString().startsWith("part-m-")) {
                     lines.addAll(Files.readAllLines(f, StandardCharsets.UTF_8));
                 }
             }
@@ -107,16 +107,29 @@ class Job3DeletedEstimationTest {
 
     @Test
     void computesHandCalculatedProbabilities() throws Exception {
-        runJob(1);
+        runJob();
         assertEquals(Arrays.asList(
             "the cat ran\t0.25",
             "the dog sat\t0.25"
         ), readOutput());
     }
 
+    // Job 3 has no reduce phase: output is part-m-* only, with no part-r-* files.
+    @Test
+    void isMapOnly() throws Exception {
+        Job job = runJob();
+        assertEquals(0, job.getNumReduceTasks());
+        try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(tmp.resolve("out"))) {
+            List<String> names = new ArrayList<>();
+            files.forEach(f -> names.add(f.getFileName().toString()));
+            assertTrue(names.stream().anyMatch(s -> s.startsWith("part-m-")), names.toString());
+            assertFalse(names.stream().anyMatch(s -> s.startsWith("part-r-")), names.toString());
+        }
+    }
+
     @Test
     void countsMissingParamsAndBadLines() throws Exception {
-        Job job = runJob(1);
+        Job job = runJob();
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS));   // the cat sat (r=2)
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_TRIGRAMS)); // p q r (r=5)
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_PARAMS)); // "5 0,0,0,0"
@@ -128,7 +141,7 @@ class Job3DeletedEstimationTest {
     // produces no output, and counts as ZERO_DENOMINATOR_TRIGRAMS, not MISSING_PARAMS.
     @Test
     void skipsTrigramWhoseParamsRowIsAllZero() throws Exception {
-        Job job = runJob(1);
+        Job job = runJob();
         for (String line : readOutput()) {
             assertTrue(!line.startsWith("p q r"), "skipped trigram was written: " + line);
         }
@@ -142,22 +155,11 @@ class Job3DeletedEstimationTest {
     @Test
     void largeNDoesNotOverflow() throws Exception {
         long n = Long.MAX_VALUE / 2;
-        runJob(1, n);
+        runJob(n);
         double expected = 2.0 / ((double) n * 2);
         assertEquals(Arrays.asList(
             "the cat ran\t" + expected,
             "the dog sat\t" + expected
-        ), readOutput());
-    }
-
-    // With several reducers, output remains correct because each trigram and its
-    // probability are emitted together and partitioned by trigram key.
-    @Test
-    void sameResultWithSeveralReducers() throws Exception {
-        runJob(3);
-        assertEquals(Arrays.asList(
-            "the cat ran\t0.25",
-            "the dog sat\t0.25"
         ), readOutput());
     }
 
@@ -178,13 +180,12 @@ class Job3DeletedEstimationTest {
         Job job = Job3_DeletedEstimation.createJob(
             conf, new Path(countsDir.toUri()), new Path(paramsDir.toUri()),
             new Path(tmp.resolve("stripe-out").toUri()), 4L, true);
-        job.setNumReduceTasks(2);
         assertTrue(job.waitForCompletion(true));
 
         List<String> output = new ArrayList<>();
         try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(tmp.resolve("stripe-out"))) {
             for (java.nio.file.Path f : (Iterable<java.nio.file.Path>) files::iterator) {
-                if (f.getFileName().toString().startsWith("part-r-")) {
+                if (f.getFileName().toString().startsWith("part-m-")) {
                     output.addAll(Files.readAllLines(f, StandardCharsets.UTF_8));
                 }
             }
@@ -198,7 +199,7 @@ class Job3DeletedEstimationTest {
     // first row stable.
     @Test
     void duplicateParamsRowKeepsFirstValueAndCounts() throws Exception {
-        Job job = runJob(1, 4L,
+        Job job = runJob(4L,
             Arrays.asList("1\t2,2,4,2"),                       // first row for r = 1: P = (4 + 2) / (4 * (2 + 2)) = 0.375
             Arrays.asList("1\t1,1,1,1", "5\t0,0,0,0"));       // duplicate row: ignored, counted as DUPLICATE_PARAMS
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.DUPLICATE_PARAMS));

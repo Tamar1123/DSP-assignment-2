@@ -20,7 +20,6 @@ import org.apache.hadoop.mapreduce.Mapper;
 import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
 import org.apache.hadoop.mapreduce.lib.input.TextInputFormat;
 import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
-import org.apache.hadoop.mapreduce.lib.partition.HashPartitioner;
 
 public class Job3_DeletedEstimation {
     public static final String N_KEY = "deleted.estimation.N";
@@ -49,7 +48,9 @@ public class Job3_DeletedEstimation {
         job.setInputFormatClass(TextInputFormat.class);
         FileInputFormat.addInputPath(job, trigramCounts);
         job.setMapperClass(stripesCounts ? StripeTrigramMapper.class : TrigramMapper.class);
-        job.setPartitionerClass(HashPartitioner.class);
+        // Map-only: no join shuffle remains, so map output is written directly (part-m-*).
+        // Job 4 reads job3_probs as a directory and does not depend on part-r-* names.
+        job.setNumReduceTasks(0);
         job.setMapOutputKeyClass(Text.class);
         job.setMapOutputValueClass(DoubleWritable.class);
         job.setOutputKeyClass(Text.class);

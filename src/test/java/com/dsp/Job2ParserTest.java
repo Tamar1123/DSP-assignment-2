@@ -121,14 +121,31 @@ class Job2ParserTest {
         List<String> emitted = new ArrayList<>();
         Job2Parser.contributions(0, 2, (key, n0, n1, t01, t10) ->
                 emitted.add(key + "=" + n0 + "," + n1 + "," + t01 + "," + t10));
-        assertEquals(Arrays.asList("2=0,1,0,0", "2=0,0,0,0"), emitted);
+        assertEquals(Arrays.asList("2=0,1,0,0"), emitted);
         emitted.clear();
         Job2Parser.contributions(2, 0, (key, n0, n1, t01, t10) ->
                 emitted.add(key + "=" + n0 + "," + n1 + "," + t01 + "," + t10));
-        assertEquals(Arrays.asList("2=1,0,0,0", "2=0,0,0,0"), emitted);
+        assertEquals(Arrays.asList("2=1,0,0,0"), emitted);
         emitted.clear();
         Job2Parser.contributions(0, 0, (key, n0, n1, t01, t10) -> emitted.add("x"));
         assertEquals(Arrays.asList(), emitted);
+    }
+
+    // The zero marker at r0+r1 is emitted only when both halves are positive: for a
+    // one-sided trigram r0+r1 equals r0 or r1, so the marker would be a duplicate row.
+    @Test
+    void markerOnlyWhenBothHalvesPositive() {
+        List<String> both = new ArrayList<>();
+        Job2Parser.contributions(1, 2, (key, n0, n1, t01, t10) ->
+                both.add(key + "=" + n0 + "," + n1 + "," + t01 + "," + t10));
+        assertEquals(Arrays.asList("1=1,0,2,0", "2=0,1,0,1", "3=0,0,0,0"), both);
+
+        for (long[] oneSided : new long[][] {{3, 0}, {0, 3}}) {
+            List<String> emitted = new ArrayList<>();
+            Job2Parser.contributions(oneSided[0], oneSided[1], (key, n0, n1, t01, t10) ->
+                    emitted.add(key + "=" + n0 + "," + n1 + "," + t01 + "," + t10));
+            assertEquals(1, emitted.size(), "one-sided " + Arrays.toString(oneSided));
+        }
     }
 
     @Test
@@ -152,11 +169,12 @@ class Job2ParserTest {
     }
 
     // Trigram counts (r0,r1): a=(1,2) b=(1,0) c=(2,1) d=(0,2) plus a malformed line.
-    // Each trigram adds key r0 -> (1,0,r1,0), key r1 -> (0,1,0,r0), key r0+r1 -> (0,0,0,0):
+    // Each trigram adds key r0 -> (1,0,r1,0), key r1 -> (0,1,0,r0), and the (0,0,0,0)
+    // marker at key r0+r1 only when both halves are positive:
     // a=(1,2): k1 (1,0,2,0); k2 (0,1,0,1); k3 marker
-    // b=(1,0): k1 (1,0,0,0); k1 marker
+    // b=(1,0): k1 (1,0,0,0)
     // c=(2,1): k2 (1,0,1,0); k1 (0,1,0,2); k3 marker
-    // d=(0,2): k2 (0,1,0,0); k2 marker
+    // d=(0,2): k2 (0,1,0,0)
     // k1 = 2,1,2,2 ; k2 = 1,2,1,1 ; k3 = 0,0,0,0
     private static final String INPUT =
             "w a a\t1,2\nw b b\t1,0\nw c c\t2,1\nw d d\t0,2\nnot a valid line\n";

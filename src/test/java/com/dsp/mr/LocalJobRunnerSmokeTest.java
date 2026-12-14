@@ -82,14 +82,13 @@ class LocalJobRunnerSmokeTest {
         conf.set("fs.defaultFS", "file:///");
         Job job = Job3_DeletedEstimation.createJob(conf,
                 new Path(countsDir.toUri()), new Path(paramsDir.toUri()), new Path(outputDir.toUri()), 4L);
-        job.setNumReduceTasks(2);
 
         assertTrue(job.waitForCompletion(true), "Job 3 must load params during mapper setup");
         assertEquals(0L, job.getCounters().findCounter(Job3_DeletedEstimation.Counters.MISSING_PARAMS).getValue());
         List<String> output = new ArrayList<>();
         try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(outputDir)) {
             for (java.nio.file.Path file : (Iterable<java.nio.file.Path>) files::iterator) {
-                if (file.getFileName().toString().startsWith("part-r-")) {
+                if (file.getFileName().toString().startsWith("part-m-")) {
                     output.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
                 }
             }

@@ -69,9 +69,10 @@ billing alarm first — `m4.large` is not in the free tier.
 wait; follow it with `aws emr describe-cluster`, `aws emr list-steps`, or
 `aws emr wait step-complete --cluster-id <id> --step-id <id>`.
 
-Defaults: `us-east-1`, release `emr-5.36.0`, 9 x `m4.large` (1 master + 8 core = 8 worker
-machines), key pair `vockey`, service
-role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus.
+Defaults: `us-east-1`, release `emr-5.36.0`, instance groups `Master` (1 x `m4.large`) and
+`Core` (8 x `m4.large`, each with a 100 GiB gp2 EBS volume), key pair `vockey`, service
+role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus. Each step
+runs with snappy-compressed map output and per-node memory/sort settings (`EMRDriver.TUNING_ARGS`).
 
 | Flag | Meaning |
 |---|---|
@@ -80,10 +81,11 @@ role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus.
 | `--release=LABEL` | Release label (default `emr-5.36.0`; `emr-6.15.0` also works) |
 | `--service-role=ROLE`, `--job-flow-role=ROLE` | IAM roles; use `LabRole` if the EMR defaults are absent |
 | `--az=AZ` | Pin an availability zone (default: let EMR choose) |
+| `--ec2-key=NAME` | EC2 key pair for SSH (default `vockey`) |
 | `--instance-count=N`, `--instance-type=T` | Cluster shape (default 9 x `m4.large` = 1 master + 8 core; `instance-count` includes the master) |
+| `--ebs-gb=N` | gp2 volume size per core node, `>= 32` (default `100`) |
 | `--bucket=NAME` | Output bucket (default `dsp-assignment-2-<account-id>`) |
 | `--dry-run` | Print the `RunJobFlowRequest` without calling AWS |
-| `--read-test` | Legacy 1-gram smoke; reads the corpus but has no Job 2 table |
 
 `emr-5.36.0` runs Hadoop 2.10.1, not 2.6.0; the assignment allows another version. Avoid
 `emr-7.x` (JDK 17). The full corpus is one ~122 GB LZO SequenceFile, so a small run needs
@@ -108,7 +110,7 @@ Configuration keys (`-Dkey=value`):
 | `impl.style` | `pairs` | `pairs` \| `stripes`: selects the Job 1, Job 2 and Job 4 variants |
 | `use.combiner` | `true` | Toggles the local combiner aggregation in Jobs 1–2 |
 | `sample.percent` | `100` | Keeps a fixed share of trigrams, selected by hash of the trigram text (for scaled-down runs) |
-| `job2.buckets` | `1` | **Stripes-only** Job 2 shuffle bucket count: the shuffle key is `bucket = key mod buckets`, where key is `r0`, `r1` or `r0+r1`. Independent of the reducer count (the default hash partitioner still applies); validated `>= 1`. Set it roughly to the reducer count for balanced reducers |
+| `job2.buckets` | `1` | **Stripes-only** Job 2 shuffle bucket count: the shuffle key is `bucket = key mod buckets`, where key is `r0`, `r1` or (two-sided trigrams) `r0+r1`. Independent of the reducer count (the default hash partitioner still applies); validated `>= 1`. Set it roughly to the reducer count for balanced reducers |
 | `input.format` | `sequence` | `sequence` for the S3 LZO SequenceFiles, `text` for plain-text local samples |
 | `params.path` | unset | Path to a precomputed Job 2 parameter table; when set, Job 2 is skipped and the table is read from this path |
 
@@ -118,7 +120,7 @@ Output layout under `<output>`:
 |---|---|
 | `job1_counts/` | `w1 w2 w3 \t r0,r1` (pairs mode) or stripe lines `w1 w2 \t w3:r0:r1,...` (stripes mode) |
 | `job2_params/` | Parameter rows: `r \t N0,N1,T01,T10` (one row per frequency `r`; skipped when `params.path` is set) |
-| `job3_probs/` | Joint deleted-estimation probabilities: `w1 w2 w3 \t P_del(w1 w2 w3)` |
+| `job3_probs/` | Joint deleted-estimation probabilities: `w1 w2 w3 \t P_del(w1 w2 w3)`. Job 3 is map-only, so files are `part-m-*` |
 | `final/` | Deliverable: conditional probabilities `w1 w2 w3 \t P(w3 \| w1 w2)`, sorted by prefix `w1 w2` ascending, then probability descending |
 
 **Probability contract.** The deliverable in `final/` is the conditional
@@ -137,7 +139,8 @@ errors: `Pipeline` exits non-zero if either is > 0. `ZERO_PREFIX_SUM` in Job 4 c
 prefixes whose joint sum is ≤ 0; such prefixes are skipped. `ZERO_DENOMINATOR_TRIGRAMS`
 in Job 3 counts trigrams skipped by the 0/0 rule — expected, not an error.
 
-The Job 2 pairs-mode algorithm (three contributions per trigram, join semantics) is
+Job 2 emits keys `r0` and `r1` per trigram, plus a zero marker at `r0+r1` only when both
+halves are positive (a one-sided trigram already has that row). The Job 2 pairs-mode algorithm (join semantics) is
 described in `docs/job2-pairs-algorithm-short.md` (untracked local note, readable in the
 repo checkout).
 

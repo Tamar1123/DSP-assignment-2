@@ -57,7 +57,6 @@ public class Pipeline extends Configured implements Tool {
         }
         Job job3 = Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params, probs, n,
                 Job4_SecondarySort.IMPL_STRIPES.equals(impl));
-        applyReducers(job3, reducers);
         if (!job3.waitForCompletion(true)) {
             return 1;
         }

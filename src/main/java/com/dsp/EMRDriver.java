@@ -3,15 +3,22 @@ package com.dsp;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 import com.amazonaws.services.elasticmapreduce.AmazonElasticMapReduce;
 import com.amazonaws.services.elasticmapreduce.AmazonElasticMapReduceClientBuilder;
+import com.amazonaws.services.elasticmapreduce.model.EbsBlockDeviceConfig;
+import com.amazonaws.services.elasticmapreduce.model.EbsConfiguration;
 import com.amazonaws.services.elasticmapreduce.model.HadoopJarStepConfig;
+import com.amazonaws.services.elasticmapreduce.model.InstanceGroupConfig;
+import com.amazonaws.services.elasticmapreduce.model.InstanceRoleType;
 import com.amazonaws.services.elasticmapreduce.model.JobFlowInstancesConfig;
+import com.amazonaws.services.elasticmapreduce.model.MarketType;
 import com.amazonaws.services.elasticmapreduce.model.PlacementType;
 import com.amazonaws.services.elasticmapreduce.model.RunJobFlowRequest;
 import com.amazonaws.services.elasticmapreduce.model.StepConfig;
+import com.amazonaws.services.elasticmapreduce.model.VolumeSpecification;
 import com.amazonaws.services.s3.AmazonS3;
 import com.amazonaws.services.s3.AmazonS3ClientBuilder;
 import com.amazonaws.services.securitytoken.AWSSecurityTokenServiceClientBuilder;
@@ -25,10 +32,28 @@ public final class EMRDriver {
     private static final String CORPUS =
             "s3://datasets.elasticmapreduce/ngrams/books/20090715/eng-us-all/3gram/data";
 
+    static final int DEFAULT_EBS_GB = 100;
+    static final int MIN_EBS_GB = 32;
+    static final String DEFAULT_EC2_KEY = "vockey";
+
+    // Step tuning for m4.large (8 GiB RAM, 2 vCPU) on 8 core nodes. Snappy-compressed map
+    // output shrinks the shuffle; a 256 MB sort buffer cuts map-side spills; two reduce
+    // containers per node (3 GiB each, 2560 MB heap) with 16 parallel copies keep the
+    // shuffle moving. Map containers are 1 GiB with an 860 MB heap.
+    static final List<String> TUNING_ARGS = Collections.unmodifiableList(Arrays.asList(
+            "-Dmapreduce.map.output.compress=true",
+            "-Dmapreduce.map.output.compress.codec=org.apache.hadoop.io.compress.SnappyCodec",
+            "-Dmapreduce.task.io.sort.mb=256",
+            "-Dmapreduce.reduce.shuffle.parallelcopies=16",
+            "-Dmapreduce.reduce.memory.mb=3072",
+            "-Dmapreduce.reduce.java.opts=-Xmx2560m",
+            "-Dmapreduce.map.memory.mb=1024",
+            "-Dmapreduce.map.java.opts=-Xmx860m"));
+
     private static final String USAGE = "usage: EMRDriver <pairs|stripes> <true|false> "
             + "[--percent=N] [--input=URI] [--release=LABEL] [--service-role=ROLE] "
-            + "[--job-flow-role=ROLE] [--az=AZ] [--instance-count=N] [--instance-type=TYPE] "
-            + "[--bucket=NAME] [--reducers=N] [--read-test] [--dry-run]";
+            + "[--job-flow-role=ROLE] [--az=AZ] [--ec2-key=NAME] [--instance-count=N] "
+            + "[--instance-type=TYPE] [--ebs-gb=N] [--bucket=NAME] [--reducers=N] [--dry-run]";
 
     public static void main(String[] args) {
         if (args.length < 2) {
@@ -40,13 +65,14 @@ public final class EMRDriver {
         List<String> flags = Arrays.asList(args).subList(2, args.length);
 
         boolean dryRun = flags.contains("--dry-run");
-        boolean readTest = flags.contains("--read-test");
         int percent = 100;
-        String input = readTest ? CORPUS.replace("/3gram/", "/1gram/") : CORPUS;
+        String input = CORPUS;
         String release = "emr-5.36.0";
         String serviceRole = "EMR_DefaultRole";
         String jobFlowRole = "EMR_EC2_DefaultRole";
         String az = null;
+        String ec2Key = DEFAULT_EC2_KEY;
+        int ebsGb = DEFAULT_EBS_GB;
         // Default to a real cluster: 1 master + 8 core = 8 worker machines.
         // EMR's instance-count includes the master. Override with --instance-count /
         // --instance-type; the scripts do not set these, so these defaults apply.
@@ -72,6 +98,20 @@ public final class EMRDriver {
                 instanceCount = Integer.parseInt(flag.substring("--instance-count=".length()));
             } else if (flag.startsWith("--instance-type=")) {
                 instanceType = flag.substring("--instance-type=".length());
+            } else if (flag.startsWith("--ec2-key=")) {
+                ec2Key = flag.substring("--ec2-key=".length());
+                if (ec2Key.isEmpty()) {
+                    System.err.println("--ec2-key must not be empty");
+                    return;
+                }
+            } else if (flag.startsWith("--ebs-gb=")) {
+                ebsGb = Integer.parseInt(flag.substring("--ebs-gb=".length()));
+                try {
+                    validateEbsGb(ebsGb);
+                } catch (IllegalArgumentException e) {
+                    System.err.println(e.getMessage());
+                    return;
+                }
             } else if (flag.startsWith("--bucket=")) {
                 bucketOverride = flag.substring("--bucket=".length());
             } else if (flag.startsWith("--reducers=")) {
@@ -80,7 +120,7 @@ public final class EMRDriver {
                     System.err.println("--reducers must be >= 0");
                     return;
                 }
-            } else if (!flag.equals("--dry-run") && !flag.equals("--read-test")) {
+            } else if (!flag.equals("--dry-run")) {
                 System.err.println("Unknown flag: " + flag);
                 System.err.println(USAGE);
                 return;
@@ -91,8 +131,9 @@ public final class EMRDriver {
                 : (bucketOverride != null ? bucketOverride : bucketName());
         String run = impl + "-combiner-" + combiner + "-" + percent + "pct-" + System.currentTimeMillis();
         int reducers = reducersFlag > 0 ? reducersFlag : defaultReducers(instanceCount);
-        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent, readTest,
-                input, release, serviceRole, jobFlowRole, az, instanceCount, instanceType, reducers);
+        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent,
+                input, release, serviceRole, jobFlowRole, az, ec2Key, instanceCount, instanceType,
+                ebsGb, reducers);
 
         if (dryRun) {
             System.out.println(request);
@@ -109,11 +150,11 @@ public final class EMRDriver {
         System.out.println("Output: s3://" + bucket + "/runs/" + run + "/final/");
     }
 
-    private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
-                                                  int percent, boolean readTest, String input,
+    static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
+                                                  int percent, String input,
                                                   String release, String serviceRole, String jobFlowRole,
-                                                  String az, int instanceCount, String instanceType,
-                                                  int reducers) {
+                                                  String az, String ec2Key, int instanceCount,
+                                                  String instanceType, int ebsGb, int reducers) {
         String base = "s3://" + bucket;
 
         List<String> stepArgs = new ArrayList<>();
@@ -123,9 +164,7 @@ public final class EMRDriver {
         if (reducers > 0) {
             stepArgs.add("-Dreducers=" + reducers);
         }
-        if (readTest) {
-            stepArgs.add("-Dparams.path=" + base + "/no-table");
-        }
+        stepArgs.addAll(TUNING_ARGS);
         stepArgs.add(input);
         stepArgs.add(base + "/runs/" + run);
         stepArgs.add(base + "/" + STOP_WORDS);
@@ -139,11 +178,33 @@ public final class EMRDriver {
                 .withHadoopJarStep(jarStep)
                 .withActionOnFailure("TERMINATE_JOB_FLOW");
 
+        List<InstanceGroupConfig> groups = new ArrayList<>();
+        groups.add(new InstanceGroupConfig()
+                .withName("Master")
+                .withInstanceRole(InstanceRoleType.MASTER)
+                .withInstanceType(instanceType)
+                .withInstanceCount(1)
+                .withMarket(MarketType.ON_DEMAND));
+        int coreCount = instanceCount - 1;
+        if (coreCount > 0) {
+            groups.add(new InstanceGroupConfig()
+                    .withName("Core")
+                    .withInstanceRole(InstanceRoleType.CORE)
+                    .withInstanceType(instanceType)
+                    .withInstanceCount(coreCount)
+                    .withMarket(MarketType.ON_DEMAND)
+                    .withEbsConfiguration(new EbsConfiguration()
+                            .withEbsOptimized(true)
+                            .withEbsBlockDeviceConfigs(new EbsBlockDeviceConfig()
+                                    .withVolumesPerInstance(1)
+                                    .withVolumeSpecification(new VolumeSpecification()
+                                            .withVolumeType("gp2")
+                                            .withSizeInGB(ebsGb)))));
+        }
+
         JobFlowInstancesConfig instances = new JobFlowInstancesConfig()
-                .withInstanceCount(instanceCount)
-                .withMasterInstanceType(instanceType)
-                .withSlaveInstanceType(instanceType)
-                .withEc2KeyName("vockey")
+                .withInstanceGroups(groups)
+                .withEc2KeyName(ec2Key)
                 .withKeepJobFlowAliveWhenNoSteps(false);
         if (az != null && !az.isEmpty()) {
             instances.withPlacement(new PlacementType(az));
@@ -165,6 +226,13 @@ public final class EMRDriver {
     static int defaultReducers(int instanceCount) {
         int workers = instanceCount - 1;
         return workers > 0 ? 2 * workers : 0;
+    }
+
+    // EBS size for each core node's gp2 volume. Rejects sizes below the EMR/EBS minimum.
+    static void validateEbsGb(int gb) {
+        if (gb < MIN_EBS_GB) {
+            throw new IllegalArgumentException("--ebs-gb must be >= " + MIN_EBS_GB + ", got " + gb);
+        }
     }
 
     private static void upload(String bucket) {

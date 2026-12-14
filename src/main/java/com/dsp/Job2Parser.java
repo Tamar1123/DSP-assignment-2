@@ -23,9 +23,10 @@ import org.apache.hadoop.util.Tool;
 //   Pairs: one trigram per line, "w1 w2 w3<TAB>r0,r1".
 //   Stripes: one prefix per line, "w1 w2<TAB>w3:r0:r1,w3:r0:r1,...".
 //
-// Mapper contract (both modes): each trigram emits three contributions (see contributions()):
-// key r0 -> (1,0,r1,0), key r1 -> (0,1,0,r0), key r0+r1 -> zero marker.
-//   Pairs: the three contributions per trigram line, emitted directly.
+// Mapper contract (both modes): each trigram emits its contributions (see contributions()):
+// key r0 -> (1,0,r1,0), key r1 -> (0,1,0,r0), and, only when r0 > 0 and r1 > 0,
+// key r0+r1 -> zero marker.
+//   Pairs: the contributions of each trigram line, emitted directly.
 //   Stripes: one prefix line per stripe; contributions are summed per key in a local
 //   StatsStripeWritable per bucket and emitted once per touched bucket.
 // The contributions() emitter and the element-wise merge helper (mergeIntoStats)
@@ -57,11 +58,12 @@ public abstract class Job2Parser extends Configured implements Tool {
   // The assumption Job 3 makes when it looks up trigram parameters.
   public static final String R_INDEX_ASSUMPTION =
       "r is the total trigram frequency r = r0 + r1 (lecturer's answer). Job 2 accumulates "
-          + "exact per-half statistics at keys r0, r1 and r0 + r1; Job 3 looks each trigram up "
-          + "on r = r0 + r1.";
+          + "exact per-half statistics at keys r0 and r1, plus a zero marker at r0 + r1 when "
+          + "both halves are positive (a one-sided trigram already has row r0 + r1 as key r0 "
+          + "or r1); Job 3 looks each trigram up on r = r0 + r1.";
 
   // Total frequency r = r0 + r1: the key Job 3 looks up. Job 2's contributions are
-  // keyed by r0, r1 and r0 + r1 (see contributions), not by totalR.
+  // keyed by r0, r1 and (when both are positive) r0 + r1 (see contributions), not by totalR.
   public static long totalR(long r0, long r1) {
     return r0 + r1;
   }
@@ -71,8 +73,10 @@ public abstract class Job2Parser extends Configured implements Tool {
     void emit(long key, long n0, long n1, long t01, long t10);
   }
 
-  // The three contributions of one trigram (r0, r1); key 0 is never looked up and is skipped:
-  //   key r0 -> (1,0,r1,0); key r1 -> (0,1,0,r0); key r0+r1 -> (0,0,0,0) marker so row r exists.
+  // The contributions of one trigram (r0, r1); key 0 is never looked up and is skipped:
+  //   key r0 -> (1,0,r1,0); key r1 -> (0,1,0,r0);
+  //   key r0+r1 -> (0,0,0,0) zero marker, only when r0 > 0 && r1 > 0. For a one-sided
+  //   trigram r0+r1 equals r0 or r1, which already has a row from the emitted key.
   // The single definition shared by both modes.
   public static void contributions(long r0, long r1, Sink sink) {
     if (r0 > 0) {
@@ -81,7 +85,7 @@ public abstract class Job2Parser extends Configured implements Tool {
     if (r1 > 0) {
       sink.emit(r1, 0, 1, 0, r0);
     }
-    if (r0 + r1 > 0) {
+    if (r0 > 0 && r1 > 0) {
       sink.emit(r0 + r1, 0, 0, 0, 0);
     }
   }
