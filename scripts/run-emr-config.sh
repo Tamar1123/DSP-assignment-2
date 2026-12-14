@@ -68,9 +68,9 @@ EMR:
 Other:
   --build                 compatibility alias; real runs always rebuild the jar
   --dry-run               print the slice plan and RunJobFlowRequest; no AWS calls
+  -h, --help              this help
 
 The jar is rebuilt before every real run.
-  -h, --help              this help
 EOF
 }
 
