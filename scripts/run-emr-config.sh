@@ -61,6 +61,9 @@ EMR:
   --instance-count=N      cluster size incl. master (default: 9 = 1 master + 8 core)
   --instance-type=TYPE    instance type (default: m4.large)
   --az=AZ                 availability zone
+  --ec2-key=NAME          EC2 key pair
+  --ebs-gb=N              EBS volume size in GiB
+  --reducers=N            number of Hadoop reducers
   --service-role=ROLE     default: EMR_DefaultRole
   --job-flow-role=ROLE    default: EMR_EC2_DefaultRole
   --timeout-min=N         step wait limit (default: 300, full-run budget)
@@ -118,6 +121,9 @@ while [ $# -gt 0 ]; do
         --instance-count=*)      driver_flags+=("$1") ;;
         --instance-type=*)       driver_flags+=("$1") ;;
         --az=*)                  driver_flags+=("$1") ;;
+        --ec2-key=*)             driver_flags+=("$1") ;;
+        --ebs-gb=*)              driver_flags+=("$1") ;;
+        --reducers=*)            driver_flags+=("$1") ;;
         --service-role=*)        driver_flags+=("$1") ;;
         --job-flow-role=*)       driver_flags+=("$1") ;;
         --out-root=*)            out_root=${1#*=} ;;
@@ -173,6 +179,8 @@ started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 cluster=
 step=
+step_completed=false
+termination_requested=false
 input_uri=
 run_s3=
 status=starting
@@ -191,6 +199,39 @@ if [ "$load" = small ]; then
 elif [ "$load" = percent-only ]; then
     default_input="<full corpus, ${percent}% record filter>"
 fi
+
+request_cluster_termination() {
+    if [ -n "$cluster" ] && [ "$step_completed" != true ] \
+            && [ "$termination_requested" != true ]; then
+        termination_requested=true
+        echo "[terminate] requesting termination of unfinished cluster $cluster" >&2
+        if ! aws emr terminate-clusters --cluster-ids "$cluster" >/dev/null 2>&1; then
+            echo "[warn] could not request termination of cluster $cluster" >&2
+            termination_requested=false
+        fi
+    fi
+}
+
+on_exit() {
+    local exit_status=$?
+    trap - EXIT INT TERM
+    if [ -z "$cluster" ] && [ -f "$launch_log" ]; then
+        cluster=$(sed -n 's/^Job flow id: //p' "$launch_log" | tail -1)
+    fi
+    request_cluster_termination || true
+    exit "$exit_status"
+}
+
+on_signal() {
+    local signal=$1 exit_status=$2
+    echo "[error] received $signal; aborting" >&2
+    step_completed=false
+    exit "$exit_status"
+}
+
+trap on_exit EXIT
+trap 'on_signal INT 130' INT
+trap 'on_signal TERM 143' TERM
 
 write_run_meta() {
     cat > "$run_txt" <<EOF
@@ -300,7 +341,7 @@ CP="target/classes:$(cat target/cp.txt)"
 if [ "$dry_run" = true ]; then
     echo "[dry-run] $IMPL combiner=$COMBINER percent=$percent"
     java -cp "$CP" com.dsp.EMRDriver "$IMPL" "$COMBINER" \
-        --percent="$percent" --dry-run "${driver_flags[@]}" | tee "$launch_log"
+        --percent="$percent" --dry-run ${driver_flags[@]+"${driver_flags[@]}"} | tee "$launch_log"
     status=dry-run
     finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     write_run_meta
@@ -315,7 +356,7 @@ aws sts get-caller-identity >/dev/null 2>&1 \
 echo "[launch] $IMPL combiner=$COMBINER percent=$percent"
 set +e
 java -cp "$CP" com.dsp.EMRDriver "$IMPL" "$COMBINER" \
-    --percent="$percent" "${driver_flags[@]}" | tee "$launch_log"
+    --percent="$percent" ${driver_flags[@]+"${driver_flags[@]}"} | tee "$launch_log"
 release_status=${PIPESTATUS[0]}
 set -e
 [ "$release_status" -eq 0 ] || die "EMRDriver failed (exit $release_status); see $launch_log"
@@ -349,17 +390,30 @@ write_run_meta
 
 deadline=$(( $(date +%s) + timeout_min * 60 ))
 step_failed=false
+unknown_count=0
 while :; do
     state=$(aws emr describe-step --cluster-id "$cluster" --step-id "$step" \
         --query 'Step.Status.State' --output text 2>/dev/null || echo UNKNOWN)
     case "$state" in
-        COMPLETED) echo "[wait] step COMPLETED"; break ;;
+        COMPLETED)
+            step_completed=true
+            echo "[wait] step COMPLETED"
+            break
+            ;;
         FAILED|CANCELLED|INTERRUPTED)
             echo "[wait] step $state" >&2
             step_failed=true
             break
             ;;
     esac
+    if [ "$state" = UNKNOWN ] || [ "$state" = None ]; then
+        unknown_count=$((unknown_count + 1))
+        if [ "$unknown_count" -ge 6 ]; then
+            die "describe-step returned UNKNOWN 6 consecutive times; check AWS credentials and connectivity"
+        fi
+    else
+        unknown_count=0
+    fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
         echo "[wait] timeout after ${timeout_min}m (state=$state)" >&2
         step_failed=true
@@ -370,8 +424,31 @@ done
 status=$( [ "$step_failed" = true ] && echo failed || echo completed )
 write_run_meta
 
+if [ "$step_failed" = true ]; then
+    request_cluster_termination || true
+else
+    echo "[wait] cluster termination (bounded by the AWS CLI waiter)"
+    if ! aws emr wait cluster-terminated --cluster-id "$cluster"; then
+        echo "[warn] cluster did not reach TERMINATED via waiter" >&2
+    fi
+fi
+
 echo "[download] logs"
 mkdir -p "$out/logs"
+logs_ready=false
+for attempt in $(seq 1 10); do
+    if aws s3api head-object --bucket "$bucket" --key "logs/$cluster/steps/$step/syslog.gz" \
+            >/dev/null 2>&1 \
+            || aws s3api head-object --bucket "$bucket" --key "logs/$cluster/steps/$step/stdout.gz" \
+            >/dev/null 2>&1; then
+        logs_ready=true
+        break
+    fi
+    [ "$attempt" -ge 10 ] || sleep 30
+done
+if [ "$logs_ready" != true ]; then
+    echo "[warn] step logs did not appear in S3 after 10 checks" >&2
+fi
 if ! aws s3 cp --recursive --only-show-errors \
         "s3://$bucket/logs/$cluster/steps/$step/" "$out/logs/"; then
     echo "[warn] could not download step logs" >&2
@@ -403,6 +480,10 @@ actual_seed=$(sed -n 's/^seed=//p' "$out/sample/sample-summary.txt" 2>/dev/null 
 finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 write_run_meta
 
+if [ ! -f "$out/counters.txt" ] || ! grep -q '^Job 1$' "$out/counters.txt"; then
+    echo "[error] counters.txt is missing a Job 1 counter block; statistics are required" >&2
+    exit 1
+fi
 if [ "$step_failed" = true ]; then
     exit 1
 fi

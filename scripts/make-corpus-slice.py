@@ -19,9 +19,11 @@ Example (64 MiB from 20 GB in, where alphabetic trigrams start):
 """
 
 import argparse
+import os
 import struct
 import subprocess
 import sys
+import tempfile
 
 DEFAULT_BUCKET = "datasets.elasticmapreduce"
 DEFAULT_KEY = "ngrams/books/20090715/eng-us-all/3gram/data"
@@ -92,6 +94,15 @@ def fetch(bucket, key, start, end, out):
         return f.read()
 
 
+def fetch_temp(bucket, key, start, end, prefix):
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix=".bin")
+    os.close(fd)
+    try:
+        return fetch(bucket, key, start, end, path)
+    finally:
+        os.unlink(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -108,15 +119,15 @@ def main():
     # Extra room past the target so the last full block boundary is reachable.
     read_bytes = size_bytes + 32 * 1024 * 1024
 
-    head = fetch(args.bucket, args.key, 0, 65535, "/tmp/_dsp_corpus_head.bin")
+    head = fetch_temp(args.bucket, args.key, 0, 65535, "_dsp_corpus_head_")
     header = parse_header(head)
     if not header["block_compressed"]:
         raise SystemExit("expected a block-compressed SequenceFile")
     print(f"header: {header['header_end']} bytes, codec={header['codec']}, "
           f"sync={header['sync'].hex()}, key={header['key_class']}, value={header['value_class']}")
 
-    region = fetch(args.bucket, args.key, args.start, args.start + read_bytes - 1,
-                   "/tmp/_dsp_corpus_region.bin")
+    region = fetch_temp(args.bucket, args.key, args.start, args.start + read_bytes - 1,
+                        "_dsp_corpus_region_")
     sync = header["sync"]
     boundaries = []
     pos = 0
@@ -137,6 +148,9 @@ def main():
     if not ends:
         raise SystemExit("no block boundary at or before the target size")
     end = max(ends)
+    if end <= first:
+        raise SystemExit("slice too small: no complete block fits within the target size; "
+                         "increase --size-mib")
 
     if args.start == 0:
         out = region[:end]

@@ -17,7 +17,11 @@ Output layout written next to it:
   <dir>/sample/sample-summary.txt
 
 Usage: analyze-run.py --dir DIR [--seed N] [--sample-count 100] [--min-rows 5]
-       [--skip-joint-check]  Skip the job3_probs scan on very large runs.
+       [--skip-joint-check]  Skip an additional full job3_probs scan on very large
+       runs; this saves I/O but disables the final-vs-joint probability cross-check.
+
+The run fails when final prefixes are not ascending, probabilities are not
+sorted descending within a prefix, or any prefix probability sum violates 1.0.
 """
 import argparse
 import glob
@@ -341,7 +345,9 @@ def write_counters(directory, meta, stdout_values, blocks):
         "",
     ]
     if len(blocks) != len(JOBS):
-        lines.append(f"# warning: found {len(blocks)} counter blocks, expected 4")
+        warning = f"found {len(blocks)} counter blocks, expected 4"
+        lines.append(f"# warning: {warning}")
+        print(f"[analyze] WARNING {warning}", file=sys.stderr)
         lines.append("")
     for job_index, block in enumerate(blocks):
         job = JOBS[job_index] if job_index < len(JOBS) else f"Job {job_index + 1}"
@@ -461,6 +467,17 @@ def main():
               f"with {winner_rows} distinct third words")
     print(f"[analyze] sample dir: {os.path.join(directory, 'sample')}")
 
+    failures = []
+    if not stats["prefixes_ascending"]:
+        failures.append("prefixes_ascending=False")
+    if not stats["probabilities_descending_within_prefix"]:
+        failures.append("probabilities_descending_within_prefix=False")
+    if stats["prefix_sum_violations"] > 0:
+        failures.append(f"prefix_sum_violations={stats['prefix_sum_violations']}")
+    for failure in failures:
+        print(f"[analyze] FAIL {failure}", file=sys.stderr)
+    return 1 if failures else 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
