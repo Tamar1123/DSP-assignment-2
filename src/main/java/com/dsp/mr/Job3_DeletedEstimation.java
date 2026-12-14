@@ -21,6 +21,7 @@ public class Job3_DeletedEstimation {
         BAD_PARAMS_LINE,
         BAD_TRIGRAM_LINE,
         MISSING_PARAMS,
+        DUPLICATE_PARAMS,
         ZERO_DENOMINATOR_PARAMS,
         ZERO_DENOMINATOR_TRIGRAMS
     }
@@ -48,6 +49,18 @@ public class Job3_DeletedEstimation {
             FileOutputFormat.setOutputPath(job, output);
             job.setJarByClass(Job3_DeletedEstimation.class);
             return job;
+    }
+
+    // Validates the configured N, distinguishing unset (-1) from invalid (<= 0).
+    // Package-private static so the message logic is unit-testable.
+    static long validateN(long n) {
+        if (n == -1) {
+            throw new IllegalStateException(N_KEY + " is not set");
+        }
+        if (n <= 0) {
+            throw new IllegalStateException(N_KEY + " must be > 0, got " + n);
+        }
+        return n;
     }
 
     public static class ParamsMapper extends Mapper<LongWritable, Text, FreqTagKey, Text> {
@@ -165,10 +178,7 @@ public class Job3_DeletedEstimation {
 
         @Override
         protected void setup(Context context) {
-            n = context.getConfiguration().getLong(N_KEY, -1);
-            if (n <= 0) {
-                throw new IllegalStateException(N_KEY + " is not set");
-            }
+            n = validateN(context.getConfiguration().getLong(N_KEY, -1));
         }
 
         @Override
@@ -181,6 +191,12 @@ public class Job3_DeletedEstimation {
 
             for (Text value : values) {
                 if (key.getTag() == FreqTagKey.TAG_PARAMS) {
+                    if (haveParams) {
+                        // A second parameter row for the same r is corrupt input: keep the
+                        // first value (deterministic output) and report the duplicate.
+                        context.getCounter(Counters.DUPLICATE_PARAMS).increment(1);
+                        continue;
+                    }
                     String[] p = value.toString().split(",");
 
                     long n0  = Long.parseLong(p[0].trim());

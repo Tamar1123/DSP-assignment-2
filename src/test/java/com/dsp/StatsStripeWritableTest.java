@@ -92,6 +92,15 @@ class StatsStripeWritableTest {
     }
 
     @Test
+    void emptyStripeRoundTripsThroughSerialization() throws IOException {
+        StatsStripeWritable empty = new StatsStripeWritable();
+
+        StatsStripeWritable copy = deserialize(serialize(empty));
+        assertEquals(empty, copy);
+        assertEquals(0, copy.getStats().size());
+    }
+
+    @Test
     void roundTripPreservesEveryEntry() throws IOException {
         StatsStripeWritable stripe = new StatsStripeWritable();
         stripe.add(5, 1);

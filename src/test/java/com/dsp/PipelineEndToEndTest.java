@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 import org.apache.hadoop.conf.Configuration;
 import org.junit.jupiter.api.BeforeEach;
@@ -106,8 +107,9 @@ class PipelineEndToEndTest {
             "4\t0,1,0,2",
             "6\t0,0,0,0");
 
-    // Expected P_del per trigram. The LinkedHashMap order is the required final order:
-    // w1 w2 ASC, then probability DESC. "blue sky low" (r=6, 0/0 row) is absent: skipped.
+    // Expected P_del per trigram (joint; this is what job3_probs holds). The LinkedHashMap
+    // order is the required final order: w1 w2 ASC, then probability DESC. "blue sky low"
+    // (r=6, 0/0 row) is absent: skipped.
     private static final Map<String, Double> EXPECTED_P_DEL = new LinkedHashMap<>();
     static {
         EXPECTED_P_DEL.put("big red dog", 1.0 / 9);
@@ -115,6 +117,20 @@ class PipelineEndToEndTest {
         EXPECTED_P_DEL.put("big red car", 7.0 / 90);
         EXPECTED_P_DEL.put("big red ball", 1.0 / 18);
         EXPECTED_P_DEL.put("blue sky high", 5.0 / 54);
+    }
+
+    // Prefix sums of the joint values above: "big red" = 1/9+5/54+7/90+1/18 = 91/270,
+    // "blue sky" = 5/54. final/ holds the conditional P(w3 | w1 w2), same key order
+    // (normalization preserves the within-prefix ordering).
+    private static final double BIG_RED_SUM = 1.0 / 9 + 5.0 / 54 + 7.0 / 90 + 1.0 / 18;
+
+    private static final Map<String, Double> EXPECTED_CONDITIONAL = new LinkedHashMap<>();
+    static {
+        EXPECTED_CONDITIONAL.put("big red dog", (1.0 / 9) / BIG_RED_SUM);
+        EXPECTED_CONDITIONAL.put("big red fox", (5.0 / 54) / BIG_RED_SUM);
+        EXPECTED_CONDITIONAL.put("big red car", (7.0 / 90) / BIG_RED_SUM);
+        EXPECTED_CONDITIONAL.put("big red ball", (1.0 / 18) / BIG_RED_SUM);
+        EXPECTED_CONDITIONAL.put("blue sky high", 1.0);
     }
 
     private static final String SKIPPED_TRIGRAM = "blue sky low";
@@ -146,9 +162,42 @@ class PipelineEndToEndTest {
         for (String line : lines) {
             keys.add(line.split("\t")[0]);
         }
-        assertEquals(new ArrayList<>(EXPECTED_P_DEL.keySet()), keys);
-        assertProbabilities(lines, EXPECTED_P_DEL);
+        assertEquals(new ArrayList<>(EXPECTED_CONDITIONAL.keySet()), keys);
+        assertProbabilities(lines, EXPECTED_CONDITIONAL);
         assertFalse(keys.contains(SKIPPED_TRIGRAM), "0/0 trigram must be skipped");
+    }
+
+    // The defining invariant of the conditional output: for every prefix, the emitted
+    // probabilities of all its w3 candidates sum to 1 (within floating-point tolerance).
+    @ParameterizedTest
+    @ValueSource(strings = {"pairs", "stripes"})
+    void finalOutputProbabilitiesSumToOnePerPrefix(String impl) throws Exception {
+        java.nio.file.Path output = runPipeline(impl, true);
+
+        List<String> lines = Files.readAllLines(output.resolve("final/part-r-00000"), StandardCharsets.UTF_8);
+        Map<String, Double> sums = new TreeMap<>();
+        for (String line : lines) {
+            String[] fields = line.split("\t");
+            String[] words = fields[0].split(" ");
+            String prefix = words[0] + " " + words[1];
+            sums.merge(prefix, Double.parseDouble(fields[1]), Double::sum);
+        }
+        assertEquals(new TreeSet<>(Arrays.asList("big red", "blue sky")), sums.keySet());
+        for (Map.Entry<String, Double> e : sums.entrySet()) {
+            assertEquals(1.0, e.getValue(), 1e-9, "prefix " + e.getKey());
+        }
+    }
+
+    // Pairs and stripes must agree on the same input: identical final/ contents.
+    @ParameterizedTest
+    @ValueSource(strings = {"true", "false"})
+    void pairsAndStripesFinalOutputsAgree(boolean combiner) throws Exception {
+        java.nio.file.Path pairsOut = runPipeline("pairs", combiner);
+        java.nio.file.Path stripesOut = runPipeline("stripes", combiner);
+
+        assertEquals(
+            Files.readAllLines(pairsOut.resolve("final/part-r-00000"), StandardCharsets.UTF_8),
+            Files.readAllLines(stripesOut.resolve("final/part-r-00000"), StandardCharsets.UTF_8));
     }
 
     @ParameterizedTest
@@ -185,7 +234,6 @@ class PipelineEndToEndTest {
         conf.set("input.format", "text");
         conf.setBoolean("use.combiner", combiner);
         conf.set(Job4_SecondarySort.IMPL_KEY, impl);
-        conf.set(NgramParser.STOPWORDS_PATH, stopWords.toString());
         Pipeline pipeline = new Pipeline();
         pipeline.setConf(conf);
         assertEquals(0, pipeline.run(new String[] {

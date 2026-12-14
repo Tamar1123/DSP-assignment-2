@@ -59,6 +59,11 @@ public class Pipeline extends Configured implements Tool {
             System.err.println("MISSING_PARAMS = " + missing + ": trigrams without a parameter row");
             return 1;
         }
+        long duplicates = job3.getCounters().findCounter(Job3_DeletedEstimation.Counters.DUPLICATE_PARAMS).getValue();
+        if (duplicates > 0) {
+            System.err.println("DUPLICATE_PARAMS = " + duplicates + ": duplicate parameter rows for the same r (first value kept)");
+            return 1;
+        }
         Job job4 = Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result);
         if (!job4.waitForCompletion(true)) {
             return 1;
@@ -102,6 +107,7 @@ public class Pipeline extends Configured implements Tool {
         throws Exception {
         boolean stripes = Job4_SecondarySort.IMPL_STRIPES.equals(
                 conf.get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS));
+        conf.set(NgramParser.STOPWORDS_PATH, stopWords);
         Job job = Job.getInstance(conf, stripes ? "Job1 Trigram Count (stripes)" : "Job1 Trigram Count");
         job.setJarByClass(Pipeline.class);
         job.setOutputKeyClass(Text.class);

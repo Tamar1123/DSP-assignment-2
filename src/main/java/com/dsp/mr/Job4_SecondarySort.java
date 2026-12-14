@@ -8,7 +8,6 @@ import java.util.List;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.io.LongWritable;
-import org.apache.hadoop.io.NullWritable;
 import org.apache.hadoop.mapreduce.Mapper;
 import org.apache.hadoop.mapreduce.Reducer;
 import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
@@ -36,9 +35,10 @@ public class Job4_SecondarySort {
         } else if (IMPL_PAIRS.equals(impl)) {
             job.setMapperClass(PairsMapper.class);
             job.setPartitionerClass(PrefixPartitioner.class);
+            job.setGroupingComparatorClass(PrefixGroupingComparator.class);
             job.setReducerClass(PairsReducer.class);
             job.setMapOutputKeyClass(TrigramProbKey.class);
-            job.setMapOutputValueClass(NullWritable.class);
+            job.setMapOutputValueClass(Text.class);
         } else {
             throw new IllegalArgumentException("Unknown " + IMPL_KEY + ": " + impl);
         }
@@ -52,7 +52,8 @@ public class Job4_SecondarySort {
     public enum Counters {
         NON_ONE_TAB,
         NON_THREE_WORDS,
-        NON_VALID_PROB
+        NON_VALID_PROB,
+        ZERO_PREFIX_SUM
     }
 
     public static class StripesMapper extends Mapper<LongWritable, Text, Text, Text> {
@@ -113,14 +114,22 @@ public class Job4_SecondarySort {
                 if (cmp != 0) return cmp;
                 return a.w3.compareTo(b.w3);
             });
+            double total = 0;
+            for (Candidate c : list) {
+                total += c.prob;
+            }
+            if (total <= 0) {
+                context.getCounter(Counters.ZERO_PREFIX_SUM).increment(1);
+                return;
+            }
             String bigram = key.toString();
             for (Candidate c : list) {
-                context.write(new Text(bigram + " " + c.w3), new Text(String.valueOf(c.prob)));
+                context.write(new Text(bigram + " " + c.w3), new Text(String.valueOf(c.prob / total)));
             }
         }
     }
 
-    public static class PairsMapper extends Mapper<LongWritable, Text, TrigramProbKey, NullWritable> {
+    public static class PairsMapper extends Mapper<LongWritable, Text, TrigramProbKey, Text> {
 
         @Override 
         protected void map(LongWritable key, Text value, Context context)
@@ -149,20 +158,47 @@ public class Job4_SecondarySort {
                     return;
                 }
                 context.write(
-                    new TrigramProbKey(words[0], words[1], words[2], prob), 
-                    NullWritable.get()
+                    new TrigramProbKey(words[0], words[1], words[2], prob),
+                    new Text(words[2] + "\t" + prob)
                 );
             }        
     }
 
-    public static class PairsReducer extends Reducer<TrigramProbKey, NullWritable, Text, Text> {
-        @Override 
-        protected void reduce(TrigramProbKey key, Iterable<NullWritable> values, Context context)
+    public static class PairsReducer extends Reducer<TrigramProbKey, Text, Text, Text> {
+        private static class Candidate {
+            final String w3;
+            final double prob;
+
+            Candidate(String w3, double prob) {
+                this.w3 = w3;
+                this.prob = prob;
+            }
+        }
+
+        @Override
+        protected void reduce(TrigramProbKey key, Iterable<Text> values, Context context)
             throws IOException, InterruptedException {
-                Text outKey = new Text(key.getW1() + " " + key.getW2() + " " + key.getW3());
-                Text outVal = new Text(String.valueOf(key.getProbability()));
-                for (NullWritable ignored : values) {
-                    context.write(outKey, outVal);
+                // Values arrive in full-key sort order within the prefix group:
+                // probability desc, then w3 asc. Buffer them all; the group spans
+                // multiple w3, so do not rely on key.getW3().
+                List<Candidate> list = new ArrayList<>();
+                for (Text value : values) {
+                    String[] parts = value.toString().split("\t");
+                    list.add(new Candidate(parts[0], Double.parseDouble(parts[1])));
+                }
+                double total = 0;
+                for (Candidate c : list) {
+                    total += c.prob;
+                }
+                if (total <= 0) {
+                    context.getCounter(Counters.ZERO_PREFIX_SUM).increment(1);
+                    return;
+                }
+                for (Candidate c : list) {
+                    context.write(
+                        new Text(key.getW1() + " " + key.getW2() + " " + c.w3),
+                        new Text(String.valueOf(c.prob / total))
+                    );
                 }
             }
         

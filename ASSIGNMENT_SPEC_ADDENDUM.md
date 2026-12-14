@@ -181,9 +181,10 @@ Extract from Hadoop job logs/counters (`MAP_OUTPUT_RECORDS`, `MAP_OUTPUT_BYTES` 
 2. **Definition of `r` in `P_del` — resolved (lecturer):** single total `r = r0 + r1`; `N_r^0/N_r^1` exact per-half counts. Job 2 emits three contributions per trigram (keys `r0`, `r1`, and a marker at `r0+r1`); Job 3 does one lookup at `r`.
 3. **Stop Words Rule — resolved:** filter if **any** of `w1`, `w2`, `w3` is a stop word (case-insensitive); no prefix-only option.
 4. **Zero denominator — resolved (lecturer):** `N_r^0 + N_r^1 = 0` does happen for ordinary high-`r` trigrams. Such trigrams are **skipped** and counted in `ZERO_DENOMINATOR_TRIGRAMS`. An absent row is `MISSING_PARAMS` (error, pipeline fails); global `N == 0` is a separate hard error.
+5. **Output Probability Type — resolved:** the deliverable is the **conditional** `P(w3 | w1 w2)`, normalized per prefix in Job 4. Job 3 keeps emitting the joint `P_del(w1 w2 w3)` into `job3_probs`; Job 4 groups by prefix `(w1, w2)`, divides each trigram's probability by the prefix sum, and writes the result to `final/`. Invariant: for every prefix, the emitted probabilities of all `w3` sum to 1 — over the trigrams emitted for that prefix (trigrams skipped by the 0/0 rule are excluded). The joint estimates remain inspectable in `job3_probs`. (The original spec, `assignment-2.md` line 72, names the output `P(w1w2w3)`; the conditional reading is the chosen interpretation.)
 
 ### Still open
-1. **Output Probability Type:** joint probability `P_del(w1, w2, w3)` vs. conditional probability `P(w3 | w1, w2)` (normalisation). This remains open; see `docs/open-items.md`.
+None — all previously open spec points are recorded as resolved decisions above.
 
 ---
 

@@ -3,6 +3,7 @@ package com.dsp;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -104,7 +105,7 @@ class Job2ParserTest {
         Configuration conf = localConf();
         conf.setBoolean("use.combiner", false);
         Job job = Job2ParserStripes.createJob(conf, new Path("in"), new Path("out"));
-        assertEquals(null, job.getCombinerClass());
+        assertNull(job.getCombinerClass());
     }
 
     @Test
@@ -140,14 +141,14 @@ class Job2ParserTest {
         Configuration conf = localConf();
         conf.setBoolean("use.combiner", false);
         Job job = Job2ParserPairs.createJob(conf, new Path("in"), new Path("out"));
-        assertEquals(null, job.getCombinerClass());
+        assertNull(job.getCombinerClass());
     }
 
     @Test
     void createJobDoesNotMutateCallerConfiguration() throws Exception {
         Configuration conf = localConf();
         Job2ParserPairs.createJob(conf, new Path("in"), new Path("out"));
-        assertEquals(null, conf.get("mapreduce.job.name"));
+        assertNull(conf.get("mapreduce.job.name"));
     }
 
     // Trigram counts (r0,r1): a=(1,2) b=(1,0) c=(2,1) d=(0,2) plus a malformed line.

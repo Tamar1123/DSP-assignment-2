@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -49,10 +50,10 @@ class Job4SecondarySortTest {
             StandardCharsets.UTF_8
         );
         assertEquals(Arrays.asList(
-            "apple banana ant\t0.8",
-            "apple banana cat\t0.8",
-            "apple banana dog\t0.2",
-            "banana apple cat\t0.5"
+            "apple banana ant\t0.4444444444444445",
+            "apple banana cat\t0.4444444444444445",
+            "apple banana dog\t0.11111111111111112",
+            "banana apple cat\t1.0"
         ), lines);
     }
 
@@ -70,10 +71,10 @@ class Job4SecondarySortTest {
     );
 
     private static final List<String> EXPECTED = Arrays.asList(
-        "apple banana ant\t0.8",
-        "apple banana cat\t0.8",
-        "apple banana dog\t0.2",
-        "banana apple cat\t0.5"
+        "apple banana ant\t0.4444444444444445",
+        "apple banana cat\t0.4444444444444445",
+        "apple banana dog\t0.11111111111111112",
+        "banana apple cat\t1.0"
     );
 
     // Runs Job4 with the given impl.style; output goes to tmp/out-<impl>
@@ -125,7 +126,8 @@ class Job4SecondarySortTest {
         }
     }
 
-    // Job3 writes DoubleWritable, so tiny probabilities arrive as "1.5E-9"
+    // Job3 writes DoubleWritable, so tiny probabilities arrive as "1.5E-9". Both lines
+    // share the prefix "x y", so they normalize together: 3.0E-7/(3.0E-7+1.5E-9) etc.
     @Test
     void scientificNotationIsParsedAndSortedInBothModes() throws Exception {
         java.nio.file.Path inputFile = tmp.resolve("sci.txt");
@@ -145,9 +147,98 @@ class Job4SecondarySortTest {
             assertTrue(job.waitForCompletion(true));
 
             assertEquals(Arrays.asList(
-                "x y w\t3.0E-7",
-                "x y z\t1.5E-9"
+                "x y w\t0.9950248756218906",
+                "x y z\t0.004975124378109453"
             ), Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8), impl);
+        }
+    }
+
+    // Pairs-mode normalization: joints 0.1 and 0.3 for the same prefix -> 0.25/0.75,
+    // order preserved (the higher joint is emitted first). Stripes agrees.
+    @Test
+    void pairsNormalizesJointToConditionalWithOrderPreserved() throws Exception {
+        java.nio.file.Path inputFile = tmp.resolve("norm.txt");
+        Files.write(inputFile, Arrays.asList(
+            "a b c\t0.1",
+            "a b d\t0.3"
+        ), StandardCharsets.UTF_8);
+
+        List<String> pairsOutput = null;
+        List<String> stripesOutput = null;
+        for (String impl : Arrays.asList(Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES)) {
+            Configuration conf = new Configuration();
+            conf.set("mapreduce.framework.name", "local");
+            conf.set("fs.defaultFS", "file:///");
+            conf.set(Job4_SecondarySort.IMPL_KEY, impl);
+            java.nio.file.Path out = tmp.resolve("norm-out-" + impl);
+
+            Job job = Job4_SecondarySort.createJob(conf, new Path(inputFile.toUri()), new Path(out.toUri()));
+            assertTrue(job.waitForCompletion(true));
+            List<String> lines = Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8);
+            if (Job4_SecondarySort.IMPL_PAIRS.equals(impl)) {
+                pairsOutput = lines;
+            } else {
+                stripesOutput = lines;
+            }
+        }
+
+        List<String> expectedKeys = Arrays.asList("a b d", "a b c");
+        for (List<String> output : Arrays.asList(pairsOutput, stripesOutput)) {
+            List<String> keys = new ArrayList<>();
+            List<Double> probs = new ArrayList<>();
+            for (String line : output) {
+                String[] fields = line.split("\t");
+                keys.add(fields[0]);
+                probs.add(Double.parseDouble(fields[1]));
+            }
+            assertEquals(expectedKeys, keys);
+            assertEquals(0.75, probs.get(0), 1e-12);
+            assertEquals(0.25, probs.get(1), 1e-12);
+        }
+    }
+
+    // Every prefix's emitted conditional probabilities must sum to 1 (within tolerance)
+    // in both modes.
+    @Test
+    void perPrefixProbabilitiesSumToOneInBothModes() throws Exception {
+        for (String impl : Arrays.asList(Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES)) {
+            runJob(impl);
+            java.util.Map<String, Double> sums = new java.util.TreeMap<>();
+            for (String line : outputOf(impl)) {
+                String[] fields = line.split("\t");
+                String prefix = fields[0].substring(0, fields[0].lastIndexOf(' '));
+                sums.merge(prefix, Double.parseDouble(fields[1]), Double::sum);
+            }
+            assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("apple banana", "banana apple")),
+                sums.keySet(), impl);
+            for (java.util.Map.Entry<String, Double> e : sums.entrySet()) {
+                assertEquals(1.0, e.getValue(), 1e-9, impl + " prefix " + e.getKey());
+            }
+        }
+    }
+
+    // A prefix whose joints sum to 0 emits nothing and bumps ZERO_PREFIX_SUM.
+    @Test
+    void zeroSumPrefixIsSkippedAndCountedInBothModes() throws Exception {
+        java.nio.file.Path inputFile = tmp.resolve("zero.txt");
+        Files.write(inputFile, Arrays.asList(
+            "a b c\t0.0",
+            "x y z\t0.4"
+        ), StandardCharsets.UTF_8);
+
+        for (String impl : Arrays.asList(Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES)) {
+            Configuration conf = new Configuration();
+            conf.set("mapreduce.framework.name", "local");
+            conf.set("fs.defaultFS", "file:///");
+            conf.set(Job4_SecondarySort.IMPL_KEY, impl);
+            java.nio.file.Path out = tmp.resolve("zero-out-" + impl);
+
+            Job job = Job4_SecondarySort.createJob(conf, new Path(inputFile.toUri()), new Path(out.toUri()));
+            assertTrue(job.waitForCompletion(true));
+
+            assertEquals(1, counter(job, Job4_SecondarySort.Counters.ZERO_PREFIX_SUM), impl);
+            assertEquals(Arrays.asList("x y z\t1.0"),
+                Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8), impl);
         }
     }
 

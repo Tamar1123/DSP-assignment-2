@@ -75,7 +75,6 @@ class PipelineTest {
 
         Configuration conf = localConf();
         conf.set("input.format", "text");
-        conf.set(NgramParser.STOPWORDS_PATH, stopWords.toString());
         conf.set("params.path", params.toString());
         conf.set(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_STRIPES);
         Pipeline pipeline = new Pipeline();
@@ -84,6 +83,30 @@ class PipelineTest {
         assertEquals(0, pipeline.run(new String[] {input.toString(), output.toString(), stopWords.toString()}));
         List<String> results = Files.readAllLines(output.resolve("final/part-r-00000"), StandardCharsets.UTF_8);
         assertEquals(Arrays.asList("alpha beta gamma\t1.0"), results);
+    }
+
+    // Duplicate parameter rows for the same r: the pipeline must exit non-zero
+    // (DUPLICATE_PARAMS) instead of silently running with last-wins parameters.
+    @Test
+    void duplicateParamsRowFailsPipeline() throws Exception {
+        java.nio.file.Path input = tmp.resolve("input-dup.txt");
+        java.nio.file.Path stopWords = tmp.resolve("stopwords-dup.txt");
+        java.nio.file.Path params = tmp.resolve("params-dup");
+        java.nio.file.Path output = tmp.resolve("output-dup");
+        Files.write(input, Arrays.asList("alpha beta gamma\t2000\t1\t1\t1"), StandardCharsets.UTF_8);
+        Files.write(stopWords, new byte[0]);
+        Files.createDirectories(params);
+        Files.write(params.resolve("params.txt"), Arrays.asList(
+                "1\t1,0,0,1",
+                "1\t2,0,0,2"), StandardCharsets.UTF_8);
+
+        Configuration conf = localConf();
+        conf.set("input.format", "text");
+        conf.set("params.path", params.toString());
+        Pipeline pipeline = new Pipeline();
+        pipeline.setConf(conf);
+
+        assertEquals(1, pipeline.run(new String[] {input.toString(), output.toString(), stopWords.toString()}));
     }
 
     // Full pipeline (Job 1 -> Job 2 -> Job 3 -> Job 4) in both modes on the same corpus must
@@ -104,7 +127,6 @@ class PipelineTest {
         for (String impl : new String[] {Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES}) {
             Configuration conf = localConf();
             conf.set("input.format", "text");
-            conf.set(NgramParser.STOPWORDS_PATH, stopWords.toString());
             conf.set(Job4_SecondarySort.IMPL_KEY, impl);
             Pipeline pipeline = new Pipeline();
             pipeline.setConf(conf);

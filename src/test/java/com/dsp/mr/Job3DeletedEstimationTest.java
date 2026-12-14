@@ -1,6 +1,7 @@
 package com.dsp.mr;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -56,10 +57,19 @@ class Job3DeletedEstimationTest {
     }
 
     private Job runJob(int reducers, long n) throws Exception {
+        return runJob(reducers, n, JOB2_LINES);
+    }
+
+    // Each list is written as its own params input file, so the rows reach the reducer
+    // through separate map tasks (their merge order is deterministic: earlier file first).
+    @SuppressWarnings("unchecked")
+    private Job runJob(int reducers, long n, List<String>... paramFiles) throws Exception {
         java.nio.file.Path job1Dir = Files.createDirectories(tmp.resolve("job1"));
         java.nio.file.Path job2Dir = Files.createDirectories(tmp.resolve("job2"));
         Files.write(job1Dir.resolve("part-r-00000"), JOB1_LINES, StandardCharsets.UTF_8);
-        Files.write(job2Dir.resolve("part-r-00000"), JOB2_LINES, StandardCharsets.UTF_8);
+        for (int i = 0; i < paramFiles.length; i++) {
+            Files.write(job2Dir.resolve("part-r-0000" + i), paramFiles[i], StandardCharsets.UTF_8);
+        }
 
         Configuration conf = new Configuration();
         conf.set("mapreduce.framework.name", "local");
@@ -149,5 +159,37 @@ class Job3DeletedEstimationTest {
             "the cat ran\t0.25",
             "the dog sat\t0.25"
         ), readOutput());
+    }
+
+    // Two parameter rows for the same r: the FIRST one wins (deterministic, never
+    // silent last-wins) and the duplicate is counted. The rows are written to two
+    // different input files so the reducer's value order is well defined.
+    @Test
+    void duplicateParamsRowKeepsFirstValueAndCounts() throws Exception {
+        Job job = runJob(1, 4L,
+            Arrays.asList("1\t2,2,4,2"),                       // first row for r = 1: P = (4 + 2) / (4 * (2 + 2)) = 0.375
+            Arrays.asList("1\t1,1,1,1", "5\t0,0,0,0"));       // duplicate row: ignored, counted as DUPLICATE_PARAMS
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.DUPLICATE_PARAMS));
+        assertEquals(Arrays.asList(
+            "the cat ran\t0.375",
+            "the dog sat\t0.375"
+        ), readOutput());
+    }
+
+    @Test
+    void validateNReportsUnset() {
+        assertEquals("deleted.estimation.N is not set",
+                assertThrows(IllegalStateException.class,
+                        () -> Job3_DeletedEstimation.validateN(-1L)).getMessage());
+    }
+
+    @Test
+    void validateNReportsNonPositive() {
+        assertEquals("deleted.estimation.N must be > 0, got 0",
+                assertThrows(IllegalStateException.class,
+                        () -> Job3_DeletedEstimation.validateN(0L)).getMessage());
+        assertEquals("deleted.estimation.N must be > 0, got -5",
+                assertThrows(IllegalStateException.class,
+                        () -> Job3_DeletedEstimation.validateN(-5L)).getMessage());
     }
 }
