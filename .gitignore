@@ -22,3 +22,7 @@ docs/
 # Eclipse build output and local credential template
 bin/
 aws-credentials.template
+
+# Python caches
+__pycache__/
+*.pyc

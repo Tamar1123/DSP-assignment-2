@@ -145,6 +145,43 @@ repo checkout).
 output with every prefix summing to 1. The sample is small, so this is recorded evidence,
 not a balance guarantee; the hash split has no hard failure threshold.
 
+## Four-way statistics and analysis runs
+
+One wrapper per configuration (the wrapper fixes `impl.style` and `use.combiner`):
+
+```bash
+scripts/run-pairs-with-combiner.sh
+scripts/run-pairs-without-combiner.sh
+scripts/run-stripes-with-combiner.sh
+scripts/run-stripes-without-combiner.sh
+```
+
+All flags are optional. The useful ones:
+
+| Flag | Meaning |
+|---|---|
+| `--small` | Reduced load: `sample.percent=5` |
+| `--percent=N` | Explicit `sample.percent` (overrides `--small`) |
+| `--input=URI` | Slice/text input instead of the full corpus |
+| `--out-root=DIR` | Local artifact root (default `lab-run`) |
+| `--seed=N`, `--sample-count=N`, `--min-rows=N` | Random-prefix sampling controls (default: random seed, 100, 5) |
+| `--dry-run` | Print the `RunJobFlowRequest`; no AWS calls, no download |
+
+A real run builds the jar/classpath if needed, submits with `EMRDriver`, waits for the
+`pipeline` step, then downloads `job1_counts/`, `job2_params/`, `job3_probs/`, `final/`,
+and the step logs to `lab-run/<run>/`. It also writes:
+
+- `counters.txt` / `counters-all.tsv` — Hadoop counters for Jobs 1–4 (the 4-way
+  `MAP_OUTPUT_RECORDS` / `MAP_OUTPUT_BYTES` / `REDUCE_INPUT_GROUPS` statistics)
+- `verification.txt` — sort order, per-prefix sums, final-vs-joint check
+- `sample/sample-prefixes.tsv`, `sample/sample-rows.tsv` — 100 random prefixes with at
+  least 5 distinct `w3`, plus all their rows (conditional, joint, `r0`, `r1`)
+- `sample/max-prefix.txt` — the sampled prefix with the most distinct third words
+- `sample/top5.tsv` — top-5 next words per sampled prefix (for the qualitative report)
+
+`--dry-run` needs only a compiled `target/classes`; it is the safe way to inspect the
+configuration without touching AWS.
+
 ## Submission checklist
 
 - [ ] sources (no jars)
