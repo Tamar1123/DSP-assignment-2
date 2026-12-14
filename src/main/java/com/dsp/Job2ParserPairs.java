@@ -11,17 +11,52 @@ import org.apache.hadoop.util.ToolRunner;
 
 import java.io.IOException;
 
-// Job 2, pairs mode scaffold: Text map values. The mapper and reducer hooks are
-// empty (see Job2Parser); pairs-specific emit and aggregation go here later.
-public class Job2ParserPairs extends Job2Parser<Text> {
+// Job 2, pairs mode: emits the three per-trigram contributions directly. See
+// docs/job2-pairs-algorithm-short.md.
+public class Job2ParserPairs extends Job2Parser {
 
-  public static class MapperClass extends Job2Mapper<Text> {
+  // Maps one Job 1 trigram line to its three contributions (keys r0, r1, r0+r1).
+  public static class MapperClass extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable> {
+    private final LongWritable outKey = new LongWritable();
+    private final FreqStatsWritable outValue = new FreqStatsWritable();
+
+    @Override
+    public void map(LongWritable offset, Text line, Context context) throws IOException, InterruptedException {
+      long r0;
+      long r1;
+      try {
+        String[] parts = line.toString().trim().split("\t");
+        if (parts.length != 2) {
+          throw new NumberFormatException("expected 2 tab-separated fields");
+        }
+        String[] counts = parts[1].split(",");
+        if (counts.length != 2) {
+          throw new NumberFormatException("expected r0,r1");
+        }
+        r0 = Long.parseLong(counts[0].trim());
+        r1 = Long.parseLong(counts[1].trim());
+        if (r0 < 0 || r1 < 0) {
+          throw new NumberFormatException("negative count");
+        }
+      } catch (NumberFormatException e) {
+        context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+        return;
+      }
+      final Context ctx = context;
+      final IOException[] err = new IOException[1];
+      contributions(r0, r1, (key, n0, n1, t01, t10) -> {
+        try {
+          outKey.set(key);
+          outValue.set(n0, n1, t01, t10);
+          ctx.write(outKey, outValue);
+        } catch (IOException | InterruptedException e) {
+          throw new RuntimeException(e);
+        }
+      });
+    }
   }
 
-  public static class ReducerClass extends Job2Reducer<Text> {
-  }
-
-  // Creates the scaffold job for Pipeline: reads trigram counts, writes (no) parameter rows.
+  // Creates the Job 2 job for Pipeline: reads trigram counts, writes parameter rows.
   public static Job createJob(Configuration conf, Path trigramCounts, Path output) throws IOException {
     return new Job2ParserPairs().buildJob(conf, trigramCounts, output);
   }
@@ -37,18 +72,13 @@ public class Job2ParserPairs extends Job2Parser<Text> {
   }
 
   @Override
-  protected Class<? extends Mapper<LongWritable, Text, Text, Text>> mapperClass() {
+  protected Class<? extends Mapper<LongWritable, Text, LongWritable, FreqStatsWritable>> mapperClass() {
     return MapperClass.class;
   }
 
   @Override
-  protected Class<? extends Reducer<Text, Text, Text, Text>> reducerClass() {
-    return ReducerClass.class;
-  }
-
-  @Override
-  protected Class<Text> valueClass() {
-    return Text.class;
+  protected Class<? extends Reducer<LongWritable, FreqStatsWritable, LongWritable, FreqStatsWritable>> reducerClass() {
+    return SumReducer.class;
   }
 
   public static void main(String[] args) throws Exception {

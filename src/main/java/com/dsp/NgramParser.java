@@ -40,11 +40,10 @@ public abstract class NgramParser<V extends Writable> extends Configured impleme
   private Job job; // last submitted job, kept so callers can read its counters
 
   // Mapper shared by all modes: validates lines, drops stop-word trigrams,
-  // and alternates each trigram between Part 0 and Part 1.
+  // and assigns each (ngram, year) line to Part 0 or Part 1 by hash.
   public abstract static class NgramMapper<T extends Writable> extends Mapper<LongWritable, Text, Text, T> {
 
     private Set<String> stopWords = new HashSet<>();
-    private boolean isSection1 = false;
 
     // Loads the stop-word file named by the "stopwords.path" job property (local or s3://).
     @Override
@@ -90,10 +89,11 @@ public abstract class NgramParser<V extends Writable> extends Configured impleme
       if (occurrences <= 0) {
         return;
       }
-      int section = isSection1 ? 1 : 0;
-      context.getCounter(isSection1 ? Counters.TOTAL_N1 : Counters.TOTAL_N0).increment(occurrences);
+      // Part by hash of (ngram, year): deterministic per line, so the same trigram's
+      // different years can fall in different parts.
+      int section = (fields[0] + "\t" + fields[1]).hashCode() & 1;
+      context.getCounter(section == 1 ? Counters.TOTAL_N1 : Counters.TOTAL_N0).increment(occurrences);
       emit(context, words, section, occurrences);
-      isSection1 = !isSection1; // alternating flag gives a 50/50 split
     }
 
     // Subclasses write the key and value for one trigram occurrence.

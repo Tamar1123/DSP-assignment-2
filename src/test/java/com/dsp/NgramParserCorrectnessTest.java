@@ -37,15 +37,16 @@ class NgramParserCorrectnessTest {
         Files.write(stopwords, "banana\r\n".getBytes(StandardCharsets.UTF_8));
 
         Map<String, String> expected = new TreeMap<>();
-        expected.put("big red dog", "0,3");
-        expected.put("the apple dog", "7,0");
+        // Part is a hash of (ngram, year): big red dog (2000) -> Part 0, the apple dog (1990) -> Part 1
+        expected.put("big red dog", "3,0");
+        expected.put("the apple dog", "0,7");
 
         for (NgramTestSupport.Style style : NgramTestSupport.Style.values()) {
             Path out = tmp.resolve("out-" + style);
             NgramParser<?> parser = NgramTestSupport.runJob(style, true, input, stopwords, out);
             assertEquals(expected, NgramTestSupport.trigramCounts(style, out), style + " output");
-            assertEquals(7, parser.counter(NgramParser.Counters.TOTAL_N0), style + " N0");
-            assertEquals(3, parser.counter(NgramParser.Counters.TOTAL_N1), style + " N1");
+            assertEquals(3, parser.counter(NgramParser.Counters.TOTAL_N0), style + " N0");
+            assertEquals(7, parser.counter(NgramParser.Counters.TOTAL_N1), style + " N1");
         }
     }
 

@@ -20,15 +20,24 @@ public class Job3_DeletedEstimation {
     public enum Counters {
         BAD_PARAMS_LINE,
         BAD_TRIGRAM_LINE,
-        MISSING_PARAMS
+        MISSING_PARAMS,
+        ZERO_DENOMINATOR_PARAMS,
+        ZERO_DENOMINATOR_TRIGRAMS
     }
 
     public static Job createJob(Configuration conf, Path trigramCounts, Path params, Path output, long n) 
         throws IOException {
+            return createJob(conf, trigramCounts, params, output, n, false);
+    }
+
+    // stripesCounts: trigramCounts is Job 1 stripes output ("w1 w2<TAB>w3:r0:r1,...").
+    public static Job createJob(Configuration conf, Path trigramCounts, Path params, Path output, long n,
+            boolean stripesCounts) throws IOException {
             conf.setLong(N_KEY, n);
             Job job = Job.getInstance(conf, "Job3 Deleted Estimation");
             MultipleInputs.addInputPath(job, params, TextInputFormat.class, ParamsMapper.class);
-            MultipleInputs.addInputPath(job, trigramCounts, TextInputFormat.class, TrigramMapper.class);
+            MultipleInputs.addInputPath(job, trigramCounts, TextInputFormat.class,
+                    stripesCounts ? StripeTrigramMapper.class : TrigramMapper.class);
             job.setPartitionerClass(FreqPartitioner.class);
             job.setGroupingComparatorClass(FreqGroupingComparator.class);
             job.setReducerClass(ProbReducer.class);
@@ -113,6 +122,43 @@ public class Job3_DeletedEstimation {
         }
     }
 
+    // Reads Job 1 stripes output and emits one trigram per entry, keyed by r0 + r1, with
+    // the same value shape as TrigramMapper ("w1 w2 w3").
+    public static class StripeTrigramMapper extends Mapper<LongWritable, Text, FreqTagKey, Text> {
+        @Override
+        protected void map(LongWritable key, Text value, Context context)
+                throws IOException, InterruptedException {
+
+            String line = value.toString().trim();
+            if (line.isEmpty()) {
+                return;
+            }
+            String[] parts = line.split("\t");
+            if (parts.length != 2 || parts[0].trim().split(" ").length != 2) {
+                context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                return;
+            }
+            String prefix = parts[0].trim();
+            for (String entry : parts[1].trim().split(",")) {
+                String[] fields = entry.split(":");
+                if (fields.length != 3 || fields[0].trim().isEmpty()) {
+                    context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                    continue;
+                }
+                long r;
+                try {
+                    r = Long.parseLong(fields[1].trim()) + Long.parseLong(fields[2].trim());
+                } catch (NumberFormatException e) {
+                    context.getCounter(Counters.BAD_TRIGRAM_LINE).increment(1);
+                    continue;
+                }
+                context.write(
+                        new FreqTagKey(r, FreqTagKey.TAG_TRIGRAM),
+                        new Text(prefix + " " + fields[0].trim()));
+            }
+        }
+    }
+
     public static class ProbReducer extends Reducer<FreqTagKey, Text, Text, DoubleWritable> {
 
         private long n;
@@ -130,6 +176,7 @@ public class Job3_DeletedEstimation {
                 throws IOException, InterruptedException {
 
             boolean haveParams = false;
+            boolean zeroDenom = false;
             double prob = 0;
 
             for (Text value : values) {
@@ -140,10 +187,19 @@ public class Job3_DeletedEstimation {
                     long n1  = Long.parseLong(p[1].trim());
                     long t01 = Long.parseLong(p[2].trim());
                     long t10 = Long.parseLong(p[3].trim());
+                    if (n0 + n1 == 0) {
+                        // 0/0: probability undefined; this row's trigrams are skipped.
+                        context.getCounter(Counters.ZERO_DENOMINATOR_PARAMS).increment(1);
+                        zeroDenom = true;
+                        haveParams = true;
+                        continue;
+                    }
                     prob = (double) (t01 + t10) / ((double) n * (n0 + n1));
                     haveParams = true;
                 } else if (!haveParams) {
                    context.getCounter(Counters.MISSING_PARAMS).increment(1);
+                } else if (zeroDenom) {
+                    context.getCounter(Counters.ZERO_DENOMINATOR_TRIGRAMS).increment(1);
                 } else {
                     context.write(new Text(value.toString()), new DoubleWritable(prob));
                 }

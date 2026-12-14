@@ -29,9 +29,9 @@ public class Pipeline extends Configured implements Tool {
             return 1;
         }
         String impl = getConf().get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
+        String ready = getConf().get("params.path");
         System.out.println("impl = " + impl);
         Path counts = new Path(args[1], "job1_counts"); 
-        String ready = getConf().get("params.path");
         Path params = (ready != null) ? new Path(ready) : new Path(args[1], "job2_params");
         Path probs = new Path(args[1], "job3_probs");
         Path result = new Path(args[1], "final");
@@ -47,8 +47,16 @@ public class Pipeline extends Configured implements Tool {
         if (job2 != null && !job2.waitForCompletion(true)) {
             return 1;
         }
-        Job job3 = Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params, probs, n);
+        Job job3 = Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params, probs, n,
+                Job4_SecondarySort.IMPL_STRIPES.equals(impl));
         if (!job3.waitForCompletion(true)) {
+            return 1;
+        }
+        long missing = job3.getCounters().findCounter(Job3_DeletedEstimation.Counters.MISSING_PARAMS).getValue();
+        long skipped = job3.getCounters().findCounter(Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_TRIGRAMS).getValue();
+        System.out.println("Skipped 0/0 trigrams = " + skipped);
+        if (missing > 0) {
+            System.err.println("MISSING_PARAMS = " + missing + ": trigrams without a parameter row");
             return 1;
         }
         Job job4 = Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result);
@@ -58,13 +66,28 @@ public class Pipeline extends Configured implements Tool {
         return 0;
     }
 
+    // sample.percent: keeps a fixed share of trigrams (by hash of the trigram text).
+    private static boolean sampled(Configuration conf, Text line) {
+        int percent = conf.getInt("sample.percent", 100);
+        String ngram = line.toString().split("\t")[0];
+        return (ngram.hashCode() & Integer.MAX_VALUE) % 100 < percent;
+    }
+
     public static class SamplingMapper extends NgramParserPairs.MapperClass {
         @Override
         public void map(LongWritable offset, Text line, Context context)
                 throws IOException, InterruptedException {
-            int percent = context.getConfiguration().getInt("sample.percent", 100);
-            String ngram = line.toString().split("\t")[0];
-            if ((ngram.hashCode() & Integer.MAX_VALUE) % 100 < percent) {
+            if (sampled(context.getConfiguration(), line)) {
+                super.map(offset, line, context);
+            }
+        }
+    }
+
+    public static class SamplingStripesMapper extends NgramParserStripes.MapperClass {
+        @Override
+        public void map(LongWritable offset, Text line, Context context)
+                throws IOException, InterruptedException {
+            if (sampled(context.getConfiguration(), line)) {
                 super.map(offset, line, context);
             }
         }
@@ -77,16 +100,28 @@ public class Pipeline extends Configured implements Tool {
 
     private static Job createJob1(Configuration conf, Path input, Path output, String stopWords)
         throws Exception {
-        Job job = Job.getInstance(conf, "Job1 Trigram Count");
-        job.setJarByClass(Pipeline.class);      
-        job.setMapperClass(SamplingMapper.class);
-        job.setPartitionerClass(NgramParserPairs.PartitionerClass.class);
-        if (conf.getBoolean("use.combiner", true)) { 
-            job.setCombinerClass(NgramParserPairs.CombinerClass.class);
-        }
-        job.setReducerClass(NgramParserPairs.ReducerClass.class);
+        boolean stripes = Job4_SecondarySort.IMPL_STRIPES.equals(
+                conf.get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS));
+        Job job = Job.getInstance(conf, stripes ? "Job1 Trigram Count (stripes)" : "Job1 Trigram Count");
+        job.setJarByClass(Pipeline.class);
         job.setOutputKeyClass(Text.class);
-        job.setOutputValueClass(Text.class);
+        if (stripes) {
+            job.setMapperClass(SamplingStripesMapper.class);
+            job.setPartitionerClass(NgramParser.PartitionerClass.class);
+            if (conf.getBoolean("use.combiner", true)) {
+                job.setCombinerClass(NgramParserStripes.CombinerClass.class);
+            }
+            job.setReducerClass(NgramParserStripes.ReducerClass.class);
+            job.setOutputValueClass(StripeWritable.class);
+        } else {
+            job.setMapperClass(SamplingMapper.class);
+            job.setPartitionerClass(NgramParserPairs.PartitionerClass.class);
+            if (conf.getBoolean("use.combiner", true)) {
+                job.setCombinerClass(NgramParserPairs.CombinerClass.class);
+            }
+            job.setReducerClass(NgramParserPairs.ReducerClass.class);
+            job.setOutputValueClass(Text.class);
+        }
         if (conf.get("input.format", "sequence").equals("text")) {
             job.setInputFormatClass(TextInputFormat.class);
         } else {
@@ -98,9 +133,11 @@ public class Pipeline extends Configured implements Tool {
         return job;
     }
 
-    // Job 2 is scaffold-only: the mapper and reducer hooks are empty and aggregation is not
-    // implemented, so Job 3 will see no valid parameter rows until it is. Pipeline Job 1 is
-    // pairs-only, so the stripes Job 2 here is scaffold wiring only.
+    // impl.style selects the variant for Job 1 (NgramParserPairs or NgramParserStripes output),
+    // Job 2 (Job2ParserPairs or Job2ParserStripes) and Job 4. Default is pairs. Job 3 reads
+    // Job 1 counts directly: pairs as "w1 w2 w3<TAB>r0,r1", stripes via StripeTrigramMapper
+    // from "w1 w2<TAB>w3:r0:r1,...". Job 2 keys statistics by total r = r0 + r1 (see
+    // Job2Parser.R_INDEX_ASSUMPTION). A supplied params.path bypasses Job 2.
     static Job createJob2(Configuration conf, Path trigramCounts, Path output) throws Exception {
         String impl = conf.get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
         if (Job4_SecondarySort.IMPL_PAIRS.equals(impl)) {

@@ -28,9 +28,9 @@ class NgramParserStripesTest {
         Files.write(input, String.join("\n",
                 "apple banana cherry\t1990\t10\t5\t2",   // section 0
                 "apple banana cherry\t1991\t4\t1\t1",    // section 1
-                "apple banana dog\t1990\t6\t1\t1",       // section 0, second stripe entry
+                "apple banana dog\t1990\t6\t1\t1",       // section 1 (hash of ngram+year), second stripe entry
                 "the apple dog\t1990\t7\t1\t1",          // stop word: dropped
-                "big red dog\t2000\t3\t1\t1",            // section 0
+                "big red dog\t2000\t3\t1\t1",            // section 0 (hash)
                 "bad line\t1990\t1",                     // malformed
                 "a1 b c\t1990\t5"                        // not alphabetic
         ).getBytes(StandardCharsets.UTF_8));
@@ -38,8 +38,8 @@ class NgramParserStripesTest {
         Files.write(stopwords, "the\nof\n".getBytes(StandardCharsets.UTF_8));
 
         Map<String, String> expected = new LinkedHashMap<>();
-        expected.put("apple banana", "cherry:10:4,dog:6:0");
-        expected.put("big red", "dog:0:3");
+        expected.put("apple banana", "cherry:10:4,dog:0:6");
+        expected.put("big red", "dog:3:0");
 
         assertEquals(expected, run(input, stopwords, true, "with"));
         assertEquals(expected, run(input, stopwords, false, "without"));

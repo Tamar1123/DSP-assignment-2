@@ -22,33 +22,33 @@ class Job3DeletedEstimationTest {
     java.nio.file.Path tmp;
 
     /*
-     * Hand-computed example (r = r0 + r1, N = 4):
+     * Hand-computed example (N = 4). Job 3 joins each trigram on r = r0 + r1; the
+     * parameter rows are supplied directly by this fixture (not produced by Job 2),
+     * so it can also cover missing, malformed and zero-denominator rows.
      *
-     *   Job1:  the cat sat  1,1  -> r = 2
+     *   Job1:  the cat sat  1,1  -> r = 2   (no params row: MISSING_PARAMS)
      *          the cat ran  1,0  -> r = 1
      *          the dog sat  0,1  -> r = 1
+     *          p q r        2,3  -> r = 5   (params row 5 is 0,0,0,0: skipped)
      *
-     *   Job2 (by half-counts):
-     *          r=0: N0=1 {dog sat}, N1=1 {cat ran}, T01=1, T10=1
-     *          r=1: N0=2 {cat sat, cat ran}, N1=2 {cat sat, dog sat}, T01=1, T10=1
-     *          (no row for r=2 -> "the cat sat" has no parameters)
-     *
-     *   r=1:  P = (1 + 1) / (4 * (2 + 2)) = 0.125
+     *   Params row 1 (1,1,1,1):
+     *          P = (T01 + T10) / (N * (N0 + N1)) = (1 + 1) / (4 * (1 + 1)) = 0.25
      */
     private static final List<String> JOB1_LINES = Arrays.asList(
         "the cat sat\t1,1",
         "the cat ran\t1,0",
         "the dog sat\t0,1",
         "broken line without tab",
-        "a b c\t1,x"
+        "a b c\t1,x",
+        "p q r\t2,3"      // t = 5 has only the zero-denominator params row: no output
     );
 
     private static final List<String> JOB2_LINES = Arrays.asList(
-        "0\t1,1,1,1",
-        "1\t2,2,1,1",
+        "1\t1,1,1,1",
         "notanumber\t1,1,1,1",
         "2\t1,1",          // too few fields
-        "3\t1,1,x,1"       // non-numeric field
+        "3\t1,1,x,1",      // non-numeric field
+        "5\t0,0,0,0"       // N0+N1 == 0: ignored (no probability)
     );
 
     private Job runJob(int reducers) throws Exception {
@@ -99,8 +99,8 @@ class Job3DeletedEstimationTest {
     void computesHandCalculatedProbabilities() throws Exception {
         runJob(1);
         assertEquals(Arrays.asList(
-            "the cat ran\t0.125",
-            "the dog sat\t0.125"
+            "the cat ran\t0.25",
+            "the dog sat\t0.25"
         ), readOutput());
     }
 
@@ -108,17 +108,32 @@ class Job3DeletedEstimationTest {
     void countsMissingParamsAndBadLines() throws Exception {
         Job job = runJob(1);
         assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS));   // the cat sat (r=2)
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_TRIGRAMS)); // p q r (r=5)
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_PARAMS)); // "5 0,0,0,0"
         assertEquals(2, counter(job, Job3_DeletedEstimation.Counters.BAD_TRIGRAM_LINE)); // no tab, "1,x"
         assertEquals(3, counter(job, Job3_DeletedEstimation.Counters.BAD_PARAMS_LINE));  // "notanumber", "1,1", "1,1,x,1"
     }
 
-    // N * (N_r^0 + N_r^1) = 4 * (Long.MAX_VALUE / 2) overflows a long;
+    // "p q r" has r = 2+3 = 5 and the row "5 0,0,0,0" (N0+N1 = 0): the trigram is skipped,
+    // produces no output, and counts as ZERO_DENOMINATOR_TRIGRAMS, not MISSING_PARAMS.
+    @Test
+    void skipsTrigramWhoseParamsRowIsAllZero() throws Exception {
+        Job job = runJob(1);
+        for (String line : readOutput()) {
+            assertTrue(!line.startsWith("p q r"), "skipped trigram was written: " + line);
+        }
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_TRIGRAMS));
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.ZERO_DENOMINATOR_PARAMS));
+        assertEquals(1, counter(job, Job3_DeletedEstimation.Counters.MISSING_PARAMS)); // only "the cat sat"
+    }
+
+    // N * (N0 + N1) = (Long.MAX_VALUE / 2) * 2 overflows a long;
     // the probability must still be computed in double
     @Test
     void largeNDoesNotOverflow() throws Exception {
         long n = Long.MAX_VALUE / 2;
         runJob(1, n);
-        double expected = 2.0 / ((double) n * 4);
+        double expected = 2.0 / ((double) n * 2);
         assertEquals(Arrays.asList(
             "the cat ran\t" + expected,
             "the dog sat\t" + expected
@@ -131,8 +146,8 @@ class Job3DeletedEstimationTest {
     void sameResultWithSeveralReducers() throws Exception {
         runJob(3);
         assertEquals(Arrays.asList(
-            "the cat ran\t0.125",
-            "the dog sat\t0.125"
+            "the cat ran\t0.25",
+            "the dog sat\t0.25"
         ), readOutput());
     }
 }

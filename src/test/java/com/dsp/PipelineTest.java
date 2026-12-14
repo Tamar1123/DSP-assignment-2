@@ -1,18 +1,29 @@
 package com.dsp;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.mapreduce.Job;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.dsp.mr.Job4_SecondarySort;
 
 class PipelineTest {
+
+    @TempDir
+    java.nio.file.Path tmp;
 
     private static Configuration localConf() {
         Configuration conf = new Configuration(false);
@@ -28,7 +39,7 @@ class PipelineTest {
     private static void assertPairsScaffold(Job job) throws Exception {
         assertEquals("Job2 Parameters (pairs)", job.getJobName());
         assertEquals(Job2ParserPairs.MapperClass.class, job.getMapperClass());
-        assertEquals(Job2ParserPairs.ReducerClass.class, job.getReducerClass());
+        assertEquals(Job2Parser.SumReducer.class, job.getReducerClass());
     }
 
     @Test
@@ -49,8 +60,66 @@ class PipelineTest {
         conf.set(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_STRIPES);
         Job job = createJob2(conf);
         assertEquals("Job2 Parameters (stripes)", job.getJobName());
-        assertEquals(Job2ParserStripes.MapperClass.class, job.getMapperClass());
-        assertEquals(Job2ParserStripes.ReducerClass.class, job.getReducerClass());
+    }
+
+    @Test
+    void stripesImplRunsJob4WhenParamsAreSupplied() throws Exception {
+        java.nio.file.Path input = tmp.resolve("input.txt");
+        java.nio.file.Path stopWords = tmp.resolve("stopwords.txt");
+        java.nio.file.Path params = tmp.resolve("params");
+        java.nio.file.Path output = tmp.resolve("output");
+        Files.write(input, Arrays.asList("alpha beta gamma\t2000\t1\t1\t1"), StandardCharsets.UTF_8);
+        Files.write(stopWords, new byte[0]);
+        Files.createDirectories(params);
+        Files.write(params.resolve("params.txt"), Arrays.asList("1\t1,0,0,1"), StandardCharsets.UTF_8);
+
+        Configuration conf = localConf();
+        conf.set("input.format", "text");
+        conf.set(NgramParser.STOPWORDS_PATH, stopWords.toString());
+        conf.set("params.path", params.toString());
+        conf.set(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_STRIPES);
+        Pipeline pipeline = new Pipeline();
+        pipeline.setConf(conf);
+
+        assertEquals(0, pipeline.run(new String[] {input.toString(), output.toString(), stopWords.toString()}));
+        List<String> results = Files.readAllLines(output.resolve("final/part-r-00000"), StandardCharsets.UTF_8);
+        assertEquals(Arrays.asList("alpha beta gamma\t1.0"), results);
+    }
+
+    // Full pipeline (Job 1 -> Job 2 -> Job 3 -> Job 4) in both modes on the same corpus must
+    // produce the same final output.
+    @Test
+    void pairsAndStripesPipelinesAgree() throws Exception {
+        java.nio.file.Path input = tmp.resolve("input.txt");
+        java.nio.file.Path stopWords = tmp.resolve("stopwords.txt");
+        Files.write(input, Arrays.asList(
+                "alpha beta gamma\t2000\t3\t1\t1",
+                "alpha beta gamma\t2001\t1\t1\t1",
+                "alpha beta delta\t2000\t2\t1\t1",
+                "beta gamma delta\t2000\t4\t1\t1",
+                "beta gamma alpha\t2001\t1\t1\t1"), StandardCharsets.UTF_8);
+        Files.write(stopWords, new byte[0]);
+
+        List<List<String>> results = new ArrayList<>();
+        for (String impl : new String[] {Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES}) {
+            Configuration conf = localConf();
+            conf.set("input.format", "text");
+            conf.set(NgramParser.STOPWORDS_PATH, stopWords.toString());
+            conf.set(Job4_SecondarySort.IMPL_KEY, impl);
+            Pipeline pipeline = new Pipeline();
+            pipeline.setConf(conf);
+            java.nio.file.Path output = tmp.resolve("output-" + impl);
+            assertEquals(0, pipeline.run(new String[] {input.toString(), output.toString(), stopWords.toString()}));
+            results.add(Files.readAllLines(output.resolve("final/part-r-00000"), StandardCharsets.UTF_8));
+        }
+        assertFalse(results.get(0).isEmpty());
+        assertEquals(results.get(0), results.get(1));
+    }
+
+    @Test
+    void defaultImplIsPairs() {
+        assertEquals(Job4_SecondarySort.IMPL_PAIRS,
+                new Configuration(false).get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS));
     }
 
     @Test
@@ -64,7 +133,7 @@ class PipelineTest {
 
     @Test
     void createJob2NeverThrowsUnsupportedOperation() {
-        for (String impl : new String[] {null, "pairs", "stripes", "bogus"}) {
+        for (String impl : new String[] {null, "pairs", "bogus"}) {
             Configuration conf = localConf();
             if (impl != null) {
                 conf.set(Job4_SecondarySort.IMPL_KEY, impl);

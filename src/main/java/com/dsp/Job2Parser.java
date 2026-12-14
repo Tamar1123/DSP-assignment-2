@@ -1,13 +1,13 @@
 package com.dsp;
 
 import java.io.IOException;
+import java.util.Map;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.io.LongWritable;
 import org.apache.hadoop.io.Text;
-import org.apache.hadoop.io.Writable;
 import org.apache.hadoop.mapreduce.Job;
 import org.apache.hadoop.mapreduce.Mapper;
 import org.apache.hadoop.mapreduce.Reducer;
@@ -17,31 +17,36 @@ import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 import org.apache.hadoop.mapreduce.lib.output.TextOutputFormat;
 import org.apache.hadoop.util.Tool;
 
-// Shared scaffold for Job 2 (pairs and stripes), modeled on NgramParser.
+// Job 2: frequency statistics (N_r^0, N_r^1, T_r^01, T_r^10) for deleted estimation.
 //
-// SCAFFOLD ONLY: parsing, mapping, combining and reducing are NOT implemented.
-// The mapper and reducer hooks below are empty, so a Job 2 run writes no
-// parameter rows. Nothing here computes or fabricates N0, N1, T01 or T10.
+// Input (Job 1 output, text):
+//   Pairs: one trigram per line, "w1 w2 w3<TAB>r0,r1".
+//   Stripes: one prefix per line, "w1 w2<TAB>w3:r0:r1,w3:r0:r1,...".
 //
-// Input (Job 1 output, text): one line per trigram, JOB3_TRIGRAM_ROW_FORMAT,
-//   i.e. "w1 w2 w3 <TAB> r0,r1".
-//
-// Mapper emit contract (to be implemented): one contribution per Job 1 trigram
-// count line. The key is the frequency key (text form of r, see R_INDEX_ASSUMPTION).
-// The value carries the trigram's count and section information (its r0 and r1)
-// that the reducer needs to aggregate the parameters for that frequency.
+// Mapper contract (both modes): each trigram emits three contributions (see contributions()):
+// key r0 -> (1,0,r1,0), key r1 -> (0,1,0,r0), key r0+r1 -> zero marker.
+//   Pairs: the three contributions per trigram line, emitted directly.
+//   Stripes: one prefix line per stripe; contributions are summed per key in a local
+//   StatsStripeWritable per bucket and emitted once per touched bucket.
+// The contributions() emitter and the element-wise merge helper (mergeIntoStats)
+// are defined only here. Pairs uses SumReducer as combiner and
+// reducer; stripes uses its own stripe combiner/reducer, which delegate the merge
+// to mergeIntoStats. Toggle the combiner with use.combiner (default true); both
+// combiners are element-wise, so they are safe.
 //
 // Output (Job 3 parameter input, text): one line per frequency,
 //   JOB3_PARAM_ROW_FORMAT, i.e. "r <TAB> N0,N1,T01,T10".
 //
-// V is the map output value type: Text for pairs, StripeWritable for stripes.
-public abstract class Job2Parser<V extends Writable> extends Configured implements Tool {
+// The subclasses provide the mode, job name, mapper and reducer; job wiring,
+// types, combiner toggle and the contract constants live here.
+public abstract class Job2Parser extends Configured implements Tool {
 
   // Which Job 2 variant a subclass configures.
   public enum Mode { PAIRS, STRIPES }
 
-  // Incremented by the empty mapper hook once per input record it skips.
-  public enum Counters { UNIMPLEMENTED_INPUT_RECORDS }
+  // BAD_TRIGRAM_LINE counts malformed input: pairs increments once per malformed line;
+  // stripes increments once per malformed prefix line and once per invalid entry in a valid line.
+  public enum Counters { BAD_TRIGRAM_LINE }
 
   // Parameter rows that Job 3 (Job3_DeletedEstimation.ParamsMapper) currently reads.
   public static final String JOB3_PARAM_ROW_FORMAT = "r<TAB>N0,N1,T01,T10";
@@ -51,31 +56,64 @@ public abstract class Job2Parser<V extends Writable> extends Configured implemen
 
   // The assumption Job 3 makes when it joins trigrams to parameters.
   public static final String R_INDEX_ASSUMPTION =
-      "Job 3 currently indexes each trigram by r = r0 + r1 (total frequency across both halves). "
-          + "This only preserves the PR #1 interface; whether the assignment means total frequency "
-          + "or per-half frequency is unresolved and is not confirmed here.";
+      "r is the total trigram frequency r = r0 + r1 (lecturer's answer). Job 2 accumulates "
+          + "exact per-half statistics at keys r0, r1 and r0 + r1; Job 3 joins each trigram "
+          + "on r = r0 + r1.";
 
-  // Optional hint about Job 3's reducer (documented only; the reducer is not changed).
-  public static final String JOB3_REDUCER_FIX_SUGGESTION =
-      "Hint: Job3_DeletedEstimation.ProbReducer reads key.getTag() per value, which relies on Hadoop "
-          + "updating the reused key while iterating and on params sorting before trigrams. This is "
-          + "believed to work; if it ever proves fragile, consider tagging each value (for example "
-          + "prefix it with the record tag) or retaining the parameter tuple separately.";
+  // Total frequency r = r0 + r1: the key Job 3 joins on. Job 2's contributions are
+  // keyed by r0, r1 and r0 + r1 (see contributions), not by totalR.
+  public static long totalR(long r0, long r1) {
+    return r0 + r1;
+  }
 
-  // Mapper hook for all modes. Empty on purpose: it counts the record and emits nothing.
-  // Implementations must follow the emit contract in the class comment.
-  public abstract static class Job2Mapper<T extends Writable> extends Mapper<LongWritable, Text, Text, T> {
-    @Override
-    public void map(LongWritable offset, Text line, Context context) throws IOException, InterruptedException {
-      context.getCounter(Counters.UNIMPLEMENTED_INPUT_RECORDS).increment(1);
+  // Callback receiving one (key, n0, n1, t01, t10) contribution.
+  public interface Sink {
+    void emit(long key, long n0, long n1, long t01, long t10);
+  }
+
+  // The three contributions of one trigram (r0, r1); key 0 is never looked up and is skipped:
+  //   key r0 -> (1,0,r1,0); key r1 -> (0,1,0,r0); key r0+r1 -> (0,0,0,0) marker so row r exists.
+  // The single definition shared by both modes.
+  public static void contributions(long r0, long r1, Sink sink) {
+    if (r0 > 0) {
+      sink.emit(r0, 1, 0, r1, 0);
+    }
+    if (r1 > 0) {
+      sink.emit(r1, 0, 1, 0, r0);
+    }
+    if (r0 + r1 > 0) {
+      sink.emit(r0 + r1, 0, 0, 0, 0);
     }
   }
 
-  // Reducer hook for all modes. Empty on purpose: it emits no parameter rows.
-  public abstract static class Job2Reducer<T extends Writable> extends Reducer<Text, T, Text, Text> {
+  // Element-wise sum of source statistics into table, sharing structure but never
+  // retaining the source value objects. Used by the stripe combiner/reducer path.
+  public static void mergeIntoStats(Map<Long, FreqStatsWritable> table,
+      Map<Long, FreqStatsWritable> source) {
+    for (Map.Entry<Long, FreqStatsWritable> e : source.entrySet()) {
+      FreqStatsWritable acc = table.get(e.getKey());
+      if (acc == null) {
+        acc = new FreqStatsWritable();
+        table.put(e.getKey(), acc);
+      }
+      acc.add(e.getValue());
+    }
+  }
+
+  // Sums the four statistics per key. Input and output types are identical,
+  // so it is used both as the combiner and as the reducer in both modes.
+  public static class SumReducer
+      extends Reducer<LongWritable, FreqStatsWritable, LongWritable, FreqStatsWritable> {
+    private final FreqStatsWritable sum = new FreqStatsWritable();
+
     @Override
-    public void reduce(Text key, Iterable<T> values, Context context) throws IOException, InterruptedException {
-      // not implemented
+    public void reduce(LongWritable key, Iterable<FreqStatsWritable> values, Context context)
+        throws IOException, InterruptedException {
+      sum.set(0, 0, 0, 0);
+      for (FreqStatsWritable v : values) {
+        sum.add(v);
+      }
+      context.write(key, sum);
     }
   }
 
@@ -83,24 +121,53 @@ public abstract class Job2Parser<V extends Writable> extends Configured implemen
 
   protected abstract String jobName();
 
-  protected abstract Class<? extends Mapper<LongWritable, Text, Text, V>> mapperClass();
+  // Extension points: each mode supplies its mapper and reducer. The reducer type is
+  // also used as the default combiner; modes whose shuffle types differ from the
+  // reducer's input/output types override combinerClass() instead.
+  protected abstract Class<? extends Mapper> mapperClass();
 
-  protected abstract Class<? extends Reducer<Text, V, Text, Text>> reducerClass();
+  protected abstract Class<? extends Reducer> reducerClass();
 
-  protected abstract Class<V> valueClass();
+  protected Class<? extends Reducer> combinerClass() {
+    return reducerClass();
+  }
 
-  // Builds the scaffold job; the caller's configuration is copied, not modified.
+  // Shuffle types. Pairs uses the default LongWritable/FreqStatsWritable; stripes
+  // overrides them with IntWritable bucket / StatsStripeWritable.
+  protected Class<?> mapOutputKeyClass() {
+    return LongWritable.class;
+  }
+
+  protected Class<?> mapOutputValueClass() {
+    return FreqStatsWritable.class;
+  }
+
+  // Number of shuffle buckets for the stripes mode. Always validated, even for
+  // pairs, so a bad configuration fails fast rather than in a task.
+  protected static int buckets(Configuration conf) {
+    int buckets = conf.getInt("job2.buckets", 1);
+    if (buckets < 1) {
+      throw new IllegalArgumentException("job2.buckets must be >= 1, got " + buckets);
+    }
+    return buckets;
+  }
+
+  // Builds the job; the caller's configuration is copied, not modified.
   protected Job buildJob(Configuration conf, Path trigramCounts, Path output) throws IOException {
     Job job = Job.getInstance(new Configuration(conf), jobName());
     job.setJarByClass(getClass());
     job.setMapperClass(mapperClass());
     job.setReducerClass(reducerClass());
+    if (job.getConfiguration().getBoolean("use.combiner", true)) {
+      job.setCombinerClass(combinerClass());
+    }
+    buckets(job.getConfiguration());
     job.setInputFormatClass(TextInputFormat.class);
     job.setOutputFormatClass(TextOutputFormat.class);
-    job.setMapOutputKeyClass(Text.class);
-    job.setMapOutputValueClass(valueClass());
-    job.setOutputKeyClass(Text.class);
-    job.setOutputValueClass(Text.class);
+    job.setMapOutputKeyClass(mapOutputKeyClass());
+    job.setMapOutputValueClass(mapOutputValueClass());
+    job.setOutputKeyClass(LongWritable.class);
+    job.setOutputValueClass(FreqStatsWritable.class);
     FileInputFormat.addInputPath(job, trigramCounts);
     FileOutputFormat.setOutputPath(job, output);
     return job;
