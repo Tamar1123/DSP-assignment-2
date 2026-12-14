@@ -40,7 +40,7 @@ The wrapper fixes impl.style and use.combiner. All flags are optional.
 Load:
   --small                 TRUE 5% load: run on ~5% of the corpus bytes
                           (block-aligned slices from spread offsets; default 10 regions)
-  --small-percent=P       --small percentage of corpus bytes (default 5)
+  --small-percent=P       --small percentage of corpus bytes (default 5; implies --small)
   --small-regions=N       number of spread slices for --small (default 10)
   --small-input=URI       reuse a prebuilt slice file/directory, skip building
   --rebuild-small         rebuild the --small slices even if they already exist
@@ -62,7 +62,7 @@ EMR:
   --az=AZ                 availability zone
   --service-role=ROLE     default: EMR_DefaultRole
   --job-flow-role=ROLE    default: EMR_EC2_DefaultRole
-  --timeout-min=N         step wait limit (default: 180)
+  --timeout-min=N         step wait limit (default: 300, full-run budget)
 
 Other:
   --build                 force a Maven rebuild before launching
@@ -95,7 +95,7 @@ label=
 seed=
 sample_count=100
 min_rows=5
-timeout_min=180
+timeout_min=300
 dry_run=false
 force_build=false
 bucket_opt=
@@ -106,7 +106,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --small)                 use_small=true ;;
         --small-regions=*)       small_regions=${1#*=} ;;
-        --small-percent=*)       small_percent=${1#*=} ;;
+        --small-percent=*)       small_percent=${1#*=}; use_small=true ;;
         --small-input=*)         small_input=${1#*=} ;;
         --rebuild-small)         rebuild_small=true ;;
         --percent=*)             percent_value=${1#*=} ;;
@@ -381,8 +381,8 @@ for d in job1_counts job2_params job3_probs final; do
     fi
 done
 
-if [ ! -s "$out/s3-output/final/part-r-00000" ]; then
-    echo "[error] final output was not downloaded; cannot analyze" >&2
+if ! find "$out/s3-output/final" -maxdepth 1 -type f -name 'part-*' -size +0c -print -quit | grep -q .; then
+    echo "[error] no non-empty final/part-* file was downloaded; cannot analyze" >&2
     exit 1
 fi
 

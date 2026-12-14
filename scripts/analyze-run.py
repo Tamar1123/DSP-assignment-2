@@ -17,6 +17,7 @@ Output layout written next to it:
   <dir>/sample/sample-summary.txt
 
 Usage: analyze-run.py --dir DIR [--seed N] [--sample-count 100] [--min-rows 5]
+       [--skip-joint-check]  Skip the job3_probs scan on very large runs.
 """
 import argparse
 import glob
@@ -25,7 +26,6 @@ import os
 import random
 import re
 import sys
-from collections import defaultdict
 
 JOBS = ["Job 1", "Job 2", "Job 3", "Job 4"]
 CURATED = [
@@ -40,6 +40,7 @@ CURATED = [
     "Reduce shuffle bytes",
     "Spilled Records",
 ]
+PREFIX_SUM_TOLERANCE = 1e-9
 
 
 def die(msg):
@@ -63,6 +64,26 @@ def read_lines(path):
             return fh.read()
     except OSError:
         return ""
+
+
+def part_files(directory, subdir):
+    base = os.path.join(directory, "s3-output", subdir)
+    paths = sorted(glob.glob(os.path.join(base, "part-*")))
+    return [p for p in paths if os.path.basename(p).startswith("part-")
+            and not os.path.basename(p).startswith(".")
+            and os.path.isfile(p) and os.path.getsize(p) > 0]
+
+
+def iter_final_rows(directory):
+    for path in part_files(directory, "final"):
+        with open_text(path) as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                key, sep, value = line.rstrip("\n").rpartition("\t")
+                tokens = key.split(" ")
+                if sep and len(tokens) == 3:
+                    yield (tokens[0], tokens[1]), tokens[2], float(value)
 
 
 def parse_counters(text):
@@ -113,96 +134,185 @@ def parse_stdout(text):
     return out
 
 
-def load_final(directory):
-    rows = []
-    files = sorted(glob.glob(os.path.join(directory, "s3-output/final/part-*")))
+def scan_final(directory, sample_count, min_rows, seed):
+    """Verify sorted output in one pass; retain only reservoir-sampled prefixes."""
+    files = part_files(directory, "final")
     if not files:
-        die(f"no final/part-* under {directory}/s3-output/final")
-    for path in files:
-        for line in read_lines(path).splitlines():
-            if not line.strip():
-                continue
-            key, _, value = line.rpartition("\t")
-            tokens = key.split(" ")
-            if len(tokens) != 3:
-                continue
-            rows.append((tokens[0], tokens[1], tokens[2], float(value)))
+        die(f"no non-empty final/part-* under {directory}/s3-output/final")
+
+    rng = random.Random(seed)
+    sampled = []
+    qualifying_count = row_count = prefix_count = zero_rows = sum_violations = 0
+    ascending = within_sorted = True
+    sum_min = sum_max = None
+    previous_prefix = previous_w3 = None
+    previous_probability = None
+    current_prefix = None
+    current_rows = 0
+    current_sum = 0.0
+    global_max = None
+    global_max_rows = 0
+
+    def finish_prefix(prefix, count, probability_sum):
+        nonlocal prefix_count, sum_min, sum_max, sum_violations
+        nonlocal qualifying_count, sampled, global_max, global_max_rows
+        prefix_count += 1
+        sum_min = probability_sum if sum_min is None else min(sum_min, probability_sum)
+        sum_max = probability_sum if sum_max is None else max(sum_max, probability_sum)
+        if abs(probability_sum - 1.0) > PREFIX_SUM_TOLERANCE:
+            sum_violations += 1
+        if global_max is None or (count, prefix) > (global_max_rows, global_max):
+            global_max, global_max_rows = prefix, count
+        if count >= min_rows:
+            qualifying_count += 1
+            item = (prefix, count)
+            if len(sampled) < sample_count:
+                sampled.append(item)
+            elif sample_count:
+                slot = rng.randrange(qualifying_count)
+                if slot < sample_count:
+                    sampled[slot] = item
+
+    for prefix, w3, probability in iter_final_rows(directory):
+        row_count += 1
+        if probability == 0.0:
+            zero_rows += 1
+        if current_prefix is None:
+            current_prefix = prefix
+        elif prefix != current_prefix:
+            finish_prefix(current_prefix, current_rows, current_sum)
+            if prefix < current_prefix:
+                ascending = False
+            current_prefix, current_rows, current_sum = prefix, 0, 0.0
+            previous_w3 = previous_probability = None
+        if previous_prefix is not None and prefix < previous_prefix:
+            ascending = False
+        if prefix == current_prefix and previous_w3 is not None:
+            if probability > previous_probability or (
+                    probability == previous_probability and w3 < previous_w3):
+                within_sorted = False
+        current_rows += 1
+        current_sum += probability
+        previous_prefix = prefix
+        previous_w3 = w3
+        previous_probability = probability
+
+    if current_prefix is not None:
+        finish_prefix(current_prefix, current_rows, current_sum)
+    if not row_count:
+        die("final output is empty")
+
+    sampled.sort(key=lambda item: (-item[1], item[0]))
+    sample_prefixes = [prefix for prefix, _ in sampled]
+    stats = {
+        "prefixes_ascending": ascending,
+        "probabilities_descending_within_prefix": within_sorted,
+        "prefix_count": prefix_count,
+        "row_count": row_count,
+        "prefix_sum_min": sum_min,
+        "prefix_sum_max": sum_max,
+        "prefix_sum_violations": sum_violations,
+        "zero_probability_rows": zero_rows,
+        "qualifying_prefix_count": qualifying_count,
+        "global_max": global_max,
+        "global_max_rows": global_max_rows,
+    }
+    return stats, sampled
+
+
+def load_sample_rows(directory, sampled):
+    """Read only final rows belonging to the selected prefixes."""
+    rows = {prefix: [] for prefix, _ in sampled}
+    if not rows:
+        return rows
+    for prefix, w3, probability in iter_final_rows(directory):
+        if prefix in rows:
+            rows[prefix].append((w3, probability))
     return rows
 
 
-def load_counts(directory):
-    """Return {(w1, w2, w3): (r0, r1)} for pairs or stripes Job 1 output."""
+def load_counts(directory, sampled_prefixes):
+    """Return counts only for selected prefixes in pairs or stripes Job 1 output."""
     counts = {}
-    for path in sorted(glob.glob(os.path.join(directory, "s3-output/job1_counts/part-*"))):
-        for line in read_lines(path).splitlines():
-            if "\t" not in line:
-                continue
-            left, right = line.split("\t", 1)
-            left_tokens = left.split(" ")
-            if len(left_tokens) == 3 and re.fullmatch(r"\d+,\d+", right.strip()):
-                r0, r1 = (int(x) for x in right.split(","))
-                counts[(left_tokens[0], left_tokens[1], left_tokens[2])] = (r0, r1)
-            elif len(left_tokens) == 2:
-                prefix = left_tokens
-                for entry in right.split(","):
-                    parts = entry.split(":")
-                    if len(parts) != 3:
+    wanted = set(sampled_prefixes)
+    if not wanted:
+        return counts
+    for path in part_files(directory, "job1_counts"):
+        with open_text(path) as fh:
+            for line in fh:
+                if "\t" not in line:
+                    continue
+                left, right = line.rstrip("\n").split("\t", 1)
+                left_tokens = left.split(" ")
+                if len(left_tokens) == 3:
+                    prefix = (left_tokens[0], left_tokens[1])
+                    if prefix in wanted and re.fullmatch(r"\d+,\d+", right.strip()):
+                        r0, r1 = (int(x) for x in right.split(","))
+                        counts[(prefix[0], prefix[1], left_tokens[2])] = (r0, r1)
+                elif len(left_tokens) == 2:
+                    prefix = (left_tokens[0], left_tokens[1])
+                    if prefix not in wanted:
                         continue
-                    w3, r0, r1 = parts[0], int(parts[1]), int(parts[2])
-                    counts[(prefix[0], prefix[1], w3)] = (r0, r1)
+                    for entry in right.split(","):
+                        parts = entry.split(":")
+                        if len(parts) == 3:
+                            counts[(prefix[0], prefix[1], parts[0])] = (
+                                int(parts[1]), int(parts[2]))
     return counts
 
 
-def load_joint(directory):
+def load_joint(directory, sampled_prefixes):
+    """Stream job3_probs once, retaining joint values only for selected prefixes."""
+    wanted = set(sampled_prefixes)
     joint = {}
-    for path in sorted(glob.glob(os.path.join(directory, "s3-output/job3_probs/part-*"))):
-        for line in read_lines(path).splitlines():
-            if not line.strip():
-                continue
-            key, _, value = line.rpartition("\t")
-            tokens = key.split(" ")
-            if len(tokens) == 3:
-                joint[(tokens[0], tokens[1], tokens[2])] = float(value)
-    return joint
+    files = part_files(directory, "job3_probs")
+    if not files:
+        return joint, False
+    if not wanted:
+        return joint, True
+    for path in files:
+        with open_text(path) as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                key, sep, value = line.rstrip("\n").rpartition("\t")
+                tokens = key.split(" ")
+                if sep and len(tokens) == 3 and (tokens[0], tokens[1]) in wanted:
+                    joint[(tokens[0], tokens[1], tokens[2])] = float(value)
+    return joint, True
 
 
-def verify(rows, joint, out_path):
-    lines = []
-    prefixes = defaultdict(list)
-    for w1, w2, w3, p in rows:
-        prefixes[(w1, w2)].append((w3, p))
-
-    ordered = [f"{w1} {w2}" for w1, w2, _, _ in rows]
-    sorted_prefixes = ordered == sorted(ordered)
-    lines.append(f"prefixes_ascending={sorted_prefixes}")
-
-    per_prefix_sorted = True
-    sums = []
-    for (w1, w2), entries in prefixes.items():
-        keys = [(p, w3) for w3, p in entries]
-        if keys != sorted(keys, key=lambda x: (-x[0], x[1])):
-            per_prefix_sorted = False
-        sums.append(sum(p for _, p in entries))
-    lines.append(f"probabilities_descending_within_prefix={per_prefix_sorted}")
-    lines.append(f"prefix_count={len(prefixes)}")
-    lines.append(f"row_count={len(rows)}")
-    lines.append(f"prefix_sum_min={min(sums):.17g}")
-    lines.append(f"prefix_sum_max={max(sums):.17g}")
-
-    if joint:
-        worst = 0.0
-        for (w1, w2), entries in prefixes.items():
-            joint_sum = sum(joint.get((w1, w2, w3), 0.0) for w3, _ in entries)
-            if joint_sum <= 0:
-                continue
-            for w3, p in entries:
-                expected = joint.get((w1, w2, w3), 0.0) / joint_sum
-                worst = max(worst, abs(expected - p))
-        lines.append(f"max_abs_error_final_vs_joint={worst:.3g}")
-    else:
+def verify(stats, sampled_rows, joint, joint_present, skip_joint, out_path):
+    lines = [
+        f"prefixes_ascending={stats['prefixes_ascending']}",
+        f"probabilities_descending_within_prefix={stats['probabilities_descending_within_prefix']}",
+        f"prefix_count={stats['prefix_count']}",
+        f"row_count={stats['row_count']}",
+        f"prefix_sum_min={stats['prefix_sum_min']:.17g}",
+        f"prefix_sum_max={stats['prefix_sum_max']:.17g}",
+        f"prefix_sum_tolerance={PREFIX_SUM_TOLERANCE:.1g}",
+        f"prefix_sum_violations={stats['prefix_sum_violations']}",
+    ]
+    if skip_joint:
+        lines.append("max_abs_error_final_vs_joint=skipped (--skip-joint-check)")
+    elif not joint_present:
         lines.append("max_abs_error_final_vs_joint=missing job3_probs")
-
-    lines.append(f"zero_probability_rows={sum(1 for *_, p in rows if p == 0.0)}")
+    elif not sampled_rows:
+        lines.append("max_abs_error_final_vs_joint=no sampled prefixes")
+    else:
+        joint_sums = {}
+        for (w1, w2, _), probability in joint.items():
+            prefix = (w1, w2)
+            joint_sums[prefix] = joint_sums.get(prefix, 0.0) + probability
+        worst = 0.0
+        for prefix, entries in sampled_rows.items():
+            total = joint_sums.get(prefix, 0.0)
+            for w3, probability in entries:
+                value = joint.get((prefix[0], prefix[1], w3), 0.0)
+                expected = value / total if total > 0 else 0.0
+                worst = max(worst, abs(expected - probability))
+        lines.append(f"max_abs_error_final_vs_joint={worst:.3g}")
+    lines.append(f"zero_probability_rows={stats['zero_probability_rows']}")
     with open(out_path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
     return lines
@@ -245,83 +355,60 @@ def write_counters(directory, meta, stdout_values, blocks):
     return curated_path
 
 
-def sample_prefixes(rows, counts, joint, directory, sample_count, min_rows, seed):
-    by_prefix = defaultdict(list)
-    for w1, w2, w3, prob in rows:
-        by_prefix[(w1, w2)].append((w3, prob))
-
-    qualifying = sorted(p for p, entries in by_prefix.items() if len(entries) >= min_rows)
-    if not qualifying:
-        summary = (
-            f"seed={seed}\n"
-            f"min_rows={min_rows}\n"
-            "qualifying_prefixes=0\n"
-            "sampled=0\n"
-            "max_in_sample=<none>\n"
-        )
-        os.makedirs(os.path.join(directory, "sample"), exist_ok=True)
-        with open(os.path.join(directory, "sample/sample-summary.txt"), "w") as fh:
-            fh.write(summary)
-        print(f"[analyze] no prefix has >= {min_rows} distinct w3; nothing sampled")
-        return None, 0, 0
-
-    rng = random.Random(seed)
-    sampled = rng.sample(qualifying, min(sample_count, len(qualifying)))
-    sampled.sort(key=lambda p: (-len(by_prefix[p]), p))
-
+def write_sample(directory, sampled, sampled_rows, counts, joint, seed,
+                 requested_count, min_rows, qualifying_count, stats):
     sample_dir = os.path.join(directory, "sample")
     os.makedirs(sample_dir, exist_ok=True)
+    summary_path = os.path.join(sample_dir, "sample-summary.txt")
+    if not sampled:
+        summary = (
+            f"seed={seed}\nmin_rows={min_rows}\nqualifying_prefixes={qualifying_count}\n"
+            f"requested={requested_count}\nsampled=0\nmax_in_sample=<none>\n"
+        )
+        with open(summary_path, "w") as fh:
+            fh.write(summary)
+        print(f"[analyze] no prefix has >= {min_rows} distinct w3; nothing sampled")
+        return None, 0
 
     with open(os.path.join(sample_dir, "sample-prefixes.tsv"), "w") as fh:
         fh.write("prefix\tdistinct_third_words\n")
-        for prefix in sampled:
-            fh.write(f"{prefix[0]} {prefix[1]}\t{len(by_prefix[prefix])}\n")
+        for prefix, count in sampled:
+            fh.write(f"{prefix[0]} {prefix[1]}\t{count}\n")
 
     with open(os.path.join(sample_dir, "sample-rows.tsv"), "w") as fh:
         fh.write("prefix\trank\tthird_word\tconditional_probability\tjoint_probability\tr0\tr1\n")
-        for prefix in sampled:
-            entries = by_prefix[prefix]
-            for rank, (w3, prob) in enumerate(entries, start=1):
+        for prefix, _ in sampled:
+            for rank, (w3, probability) in enumerate(sampled_rows[prefix], start=1):
                 r0, r1 = counts.get((prefix[0], prefix[1], w3), (-1, -1))
                 jp = joint.get((prefix[0], prefix[1], w3))
                 jp_text = "" if jp is None else f"{jp:.17g}"
-                fh.write(
-                    f"{prefix[0]} {prefix[1]}\t{rank}\t{w3}\t{prob:.17g}\t{jp_text}\t{r0}\t{r1}\n"
-                )
+                fh.write(f"{prefix[0]} {prefix[1]}\t{rank}\t{w3}\t{probability:.17g}\t{jp_text}\t{r0}\t{r1}\n")
 
     with open(os.path.join(sample_dir, "top5.tsv"), "w") as fh:
         fh.write("prefix\trank\tthird_word\tconditional_probability\n")
-        for prefix in sampled:
-            for rank, (w3, prob) in enumerate(by_prefix[prefix][:5], start=1):
-                fh.write(f"{prefix[0]} {prefix[1]}\t{rank}\t{w3}\t{prob:.17g}\n")
+        for prefix, _ in sampled:
+            for rank, (w3, probability) in enumerate(sampled_rows[prefix][:5], start=1):
+                fh.write(f"{prefix[0]} {prefix[1]}\t{rank}\t{w3}\t{probability:.17g}\n")
 
-    winner = sampled[0]
-    winner_entries = by_prefix[winner]
+    winner, winner_count = sampled[0]
     with open(os.path.join(sample_dir, "max-prefix.txt"), "w") as fh:
         fh.write(f"prefix={winner[0]} {winner[1]}\n")
-        fh.write(f"distinct_third_words={len(winner_entries)}\n")
+        fh.write(f"distinct_third_words={winner_count}\n")
         fh.write("rank\tthird_word\tconditional_probability\tjoint_probability\tr0\tr1\n")
-        for rank, (w3, prob) in enumerate(winner_entries, start=1):
+        for rank, (w3, probability) in enumerate(sampled_rows[winner], start=1):
             r0, r1 = counts.get((winner[0], winner[1], w3), (-1, -1))
             jp = joint.get((winner[0], winner[1], w3))
-            fh.write(
-                f"{rank}\t{w3}\t{prob:.17g}\t{'' if jp is None else format(jp, '.17g')}\t{r0}\t{r1}\n"
-            )
+            fh.write(f"{rank}\t{w3}\t{probability:.17g}\t{'' if jp is None else format(jp, '.17g')}\t{r0}\t{r1}\n")
 
-    global_winner = max(by_prefix, key=lambda p: (len(by_prefix[p]), p))
-    seed_used = seed
-    with open(os.path.join(sample_dir, "sample-summary.txt"), "w") as fh:
-        fh.write(f"seed={seed_used}\n")
-        fh.write(f"min_rows={min_rows}\n")
-        fh.write(f"qualifying_prefixes={len(qualifying)}\n")
-        fh.write(f"requested={sample_count}\n")
+    global_prefix = stats["global_max"]
+    global_count = stats["global_max_rows"]
+    with open(summary_path, "w") as fh:
+        fh.write(f"seed={seed}\nmin_rows={min_rows}\n")
+        fh.write(f"qualifying_prefixes={qualifying_count}\nrequested={requested_count}\n")
         fh.write(f"sampled={len(sampled)}\n")
-        fh.write(f"max_in_sample={winner[0]} {winner[1]} ({len(winner_entries)} third words)\n")
-        fh.write(
-            f"global_max={global_winner[0]} {global_winner[1]} "
-            f"({len(by_prefix[global_winner])} third words)\n"
-        )
-    return winner, len(winner_entries), len(qualifying)
+        fh.write(f"max_in_sample={winner[0]} {winner[1]} ({winner_count} third words)\n")
+        fh.write(f"global_max={global_prefix[0]} {global_prefix[1]} ({global_count} third words)\n")
+    return winner, winner_count
 
 
 def main():
@@ -330,55 +417,48 @@ def main():
     parser.add_argument("--seed", type=int, default=None, help="sampling seed (default: random)")
     parser.add_argument("--sample-count", type=int, default=100)
     parser.add_argument("--min-rows", type=int, default=5)
+    parser.add_argument("--skip-joint-check", action="store_true",
+                        help="skip the job3_probs scan on very large runs")
     args = parser.parse_args()
+    if args.sample_count < 1 or args.min_rows < 1:
+        die("--sample-count and --min-rows must be >= 1")
 
     directory = os.path.abspath(args.dir)
     if not os.path.isdir(directory):
         die(f"not a directory: {directory}")
-
-    seed = args.seed
-    if seed is None:
-        seed = random.SystemRandom().randrange(2**32)
+    seed = args.seed if args.seed is not None else random.SystemRandom().randrange(2**32)
     print(f"[analyze] dir={directory}")
     print(f"[analyze] sample seed={seed}")
 
     meta = read_run_meta(directory)
-    stdout_text = read_glob(os.path.join(directory, "logs/stdout*"))
-    stdout_values = parse_stdout(stdout_text)
-    syslog_text = read_glob(os.path.join(directory, "logs/syslog*"))
-    blocks = parse_counters(syslog_text)
-
-    rows = load_final(directory)
-    if not rows:
-        die("final output is empty")
-    counts = load_counts(directory)
-    joint = load_joint(directory)
+    stdout_values = parse_stdout(read_glob(os.path.join(directory, "logs/stdout*")))
+    blocks = parse_counters(read_glob(os.path.join(directory, "logs/syslog*")))
+    stats, sampled = scan_final(directory, args.sample_count, args.min_rows, seed)
+    sampled_rows = load_sample_rows(directory, sampled)
+    sampled_prefixes = [prefix for prefix, _ in sampled]
+    counts = load_counts(directory, sampled_prefixes)
+    if args.skip_joint_check:
+        joint, joint_present = {}, False
+    else:
+        joint, joint_present = load_joint(directory, sampled_prefixes)
 
     counters_path = write_counters(directory, meta, stdout_values, blocks)
     verification_path = os.path.join(directory, "verification.txt")
-    verification = verify(rows, joint, verification_path)
-    winner, winner_rows, qualifying = sample_prefixes(
-        rows, counts, joint, directory, args.sample_count, args.min_rows, seed
-    )
+    verification = verify(stats, sampled_rows, joint, joint_present,
+                          args.skip_joint_check, verification_path)
+    winner, winner_rows = write_sample(
+        directory, sampled, sampled_rows, counts, joint, seed, args.sample_count,
+        args.min_rows, stats["qualifying_prefix_count"], stats)
 
-    print(
-        f"[analyze] final rows={len(rows)} prefixes="
-        f"{len({(w1, w2) for w1, w2, _, _ in rows})}"
-    )
-    print(
-        f"[analyze] counter blocks={len(blocks)}; wrote {counters_path}"
-    )
+    print(f"[analyze] final rows={stats['row_count']} prefixes={stats['prefix_count']}")
+    print(f"[analyze] counter blocks={len(blocks)}; wrote {counters_path}")
     for line in verification:
         print(f"[analyze] {line}")
     if winner:
-        print(
-            f"[analyze] sampled {min(args.sample_count, qualifying)} of {qualifying} "
-            f"qualifying prefixes (>= {args.min_rows} distinct w3)"
-        )
-        print(
-            f"[analyze] largest in sample: {winner[0]} {winner[1]} "
-            f"with {winner_rows} distinct third words"
-        )
+        print(f"[analyze] sampled {len(sampled)} of {stats['qualifying_prefix_count']} "
+              f"qualifying prefixes (>= {args.min_rows} distinct w3)")
+        print(f"[analyze] largest in sample: {winner[0]} {winner[1]} "
+              f"with {winner_rows} distinct third words")
     print(f"[analyze] sample dir: {os.path.join(directory, 'sample')}")
 
 
