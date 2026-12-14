@@ -158,6 +158,10 @@ public class Job4_SecondarySort {
                     return;
                 }
                 context.write(
+                    new TrigramProbKey(words[0], words[1], words[2], Double.POSITIVE_INFINITY),
+                    new Text(String.valueOf(prob))
+                );
+                context.write(
                     new TrigramProbKey(words[0], words[1], words[2], prob),
                     new Text(words[2] + "\t" + prob)
                 );
@@ -165,42 +169,26 @@ public class Job4_SecondarySort {
     }
 
     public static class PairsReducer extends Reducer<TrigramProbKey, Text, Text, Text> {
-        private static class Candidate {
-            final String w3;
-            final double prob;
-
-            Candidate(String w3, double prob) {
-                this.w3 = w3;
-                this.prob = prob;
-            }
-        }
 
         @Override
         protected void reduce(TrigramProbKey key, Iterable<Text> values, Context context)
-            throws IOException, InterruptedException {
-                // Values arrive in full-key sort order within the prefix group:
-                // probability desc, then w3 asc. Buffer them all; the group spans
-                // multiple w3, so do not rely on key.getW3().
-                List<Candidate> list = new ArrayList<>();
-                for (Text value : values) {
-                    String[] parts = value.toString().split("\t");
-                    list.add(new Candidate(parts[0], Double.parseDouble(parts[1])));
-                }
-                double total = 0;
-                for (Candidate c : list) {
-                    total += c.prob;
+                throws IOException, InterruptedException {
+            double total = 0;
+            for (Text value : values) {
+                if (Double.isInfinite(key.getProbability())) {
+                    total += Double.parseDouble(value.toString());
+                    continue;
                 }
                 if (total <= 0) {
                     context.getCounter(Counters.ZERO_PREFIX_SUM).increment(1);
                     return;
                 }
-                for (Candidate c : list) {
-                    context.write(
-                        new Text(key.getW1() + " " + key.getW2() + " " + c.w3),
-                        new Text(String.valueOf(c.prob / total))
-                    );
-                }
+                String[] parts = value.toString().split("\t");
+                context.write(
+                    new Text(key.getW1() + " " + key.getW2() + " " + parts[0]),
+                    new Text(String.valueOf(Double.parseDouble(parts[1]) / total))
+                );
             }
-        
+        }
     }
 }
