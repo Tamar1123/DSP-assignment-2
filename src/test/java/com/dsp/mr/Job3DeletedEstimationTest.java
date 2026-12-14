@@ -23,9 +23,9 @@ class Job3DeletedEstimationTest {
     java.nio.file.Path tmp;
 
     /*
-     * Hand-computed example (N = 4). Job 3 joins each trigram on r = r0 + r1; the
-     * parameter rows are supplied directly by this fixture (not produced by Job 2),
-     * so it can also cover missing, malformed and zero-denominator rows.
+     * Hand-computed example (N = 4). Job 3 loads the r -> parameter table in each
+     * trigram mapper; the parameter rows are supplied directly by this fixture (not
+     * produced by Job 2), so it can cover missing, malformed and zero-denominator rows.
      *
      *   Job1:  the cat sat  1,1  -> r = 2   (no params row: MISSING_PARAMS)
      *          the cat ran  1,0  -> r = 1
@@ -60,8 +60,8 @@ class Job3DeletedEstimationTest {
         return runJob(reducers, n, JOB2_LINES);
     }
 
-    // Each list is written as its own params input file, so the rows reach the reducer
-    // through separate map tasks (their merge order is deterministic: earlier file first).
+    // Each list is written as its own params input file. Job 3 reads the directory
+    // during mapper setup, in sorted path order, so the first duplicate row is stable.
     @SuppressWarnings("unchecked")
     private Job runJob(int reducers, long n, List<String>... paramFiles) throws Exception {
         java.nio.file.Path job1Dir = Files.createDirectories(tmp.resolve("job1"));
@@ -150,8 +150,8 @@ class Job3DeletedEstimationTest {
         ), readOutput());
     }
 
-    // With several reducers, the partitioner + grouping comparator must still
-    // bring each parameter row together with its trigrams
+    // With several reducers, output remains correct because each trigram and its
+    // probability are emitted together and partitioned by trigram key.
     @Test
     void sameResultWithSeveralReducers() throws Exception {
         runJob(3);
@@ -161,9 +161,41 @@ class Job3DeletedEstimationTest {
         ), readOutput());
     }
 
+    @Test
+    void stripesInputUsesTheSameMapSideParameters() throws Exception {
+        java.nio.file.Path countsDir = Files.createDirectories(tmp.resolve("stripes"));
+        java.nio.file.Path paramsDir = Files.createDirectories(tmp.resolve("stripe-params"));
+        Files.write(countsDir.resolve("part-r-00000"), Arrays.asList(
+            "the cat\tsat:1:1,ran:1:0"
+        ), StandardCharsets.UTF_8);
+        Files.write(paramsDir.resolve("part-r-00000"), Arrays.asList(
+            "1\t1,1,1,1"
+        ), StandardCharsets.UTF_8);
+
+        Configuration conf = new Configuration();
+        conf.set("mapreduce.framework.name", "local");
+        conf.set("fs.defaultFS", "file:///");
+        Job job = Job3_DeletedEstimation.createJob(
+            conf, new Path(countsDir.toUri()), new Path(paramsDir.toUri()),
+            new Path(tmp.resolve("stripe-out").toUri()), 4L, true);
+        job.setNumReduceTasks(2);
+        assertTrue(job.waitForCompletion(true));
+
+        List<String> output = new ArrayList<>();
+        try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(tmp.resolve("stripe-out"))) {
+            for (java.nio.file.Path f : (Iterable<java.nio.file.Path>) files::iterator) {
+                if (f.getFileName().toString().startsWith("part-r-")) {
+                    output.addAll(Files.readAllLines(f, StandardCharsets.UTF_8));
+                }
+            }
+        }
+        Collections.sort(output);
+        assertEquals(Arrays.asList("the cat ran\t0.25", "the cat sat\t0.25"), output);
+    }
+
     // Two parameter rows for the same r: the FIRST one wins (deterministic, never
-    // silent last-wins) and the duplicate is counted. The rows are written to two
-    // different input files so the reducer's value order is well defined.
+    // silent last-wins) and the duplicate is counted. Sorted file paths make the
+    // first row stable.
     @Test
     void duplicateParamsRowKeepsFirstValueAndCounts() throws Exception {
         Job job = runJob(1, 4L,

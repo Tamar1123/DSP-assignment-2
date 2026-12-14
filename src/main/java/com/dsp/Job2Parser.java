@@ -48,19 +48,19 @@ public abstract class Job2Parser extends Configured implements Tool {
   // stripes increments once per malformed prefix line and once per invalid entry in a valid line.
   public enum Counters { BAD_TRIGRAM_LINE }
 
-  // Parameter rows that Job 3 (Job3_DeletedEstimation.ParamsMapper) currently reads.
+  // Parameter rows that Job 3 loads in its trigram mapper setup.
   public static final String JOB3_PARAM_ROW_FORMAT = "r<TAB>N0,N1,T01,T10";
 
-  // Trigram rows that Job 3 (Job3_DeletedEstimation.TrigramMapper) currently reads.
+  // Pairs-format trigram rows that Job 3's TrigramMapper reads.
   public static final String JOB3_TRIGRAM_ROW_FORMAT = "w1 w2 w3<TAB>r0,r1";
 
-  // The assumption Job 3 makes when it joins trigrams to parameters.
+  // The assumption Job 3 makes when it looks up trigram parameters.
   public static final String R_INDEX_ASSUMPTION =
       "r is the total trigram frequency r = r0 + r1 (lecturer's answer). Job 2 accumulates "
-          + "exact per-half statistics at keys r0, r1 and r0 + r1; Job 3 joins each trigram "
+          + "exact per-half statistics at keys r0, r1 and r0 + r1; Job 3 looks each trigram up "
           + "on r = r0 + r1.";
 
-  // Total frequency r = r0 + r1: the key Job 3 joins on. Job 2's contributions are
+  // Total frequency r = r0 + r1: the key Job 3 looks up. Job 2's contributions are
   // keyed by r0, r1 and r0 + r1 (see contributions), not by totalR.
   public static long totalR(long r0, long r1) {
     return r0 + r1;

@@ -8,7 +8,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import org.apache.hadoop.conf.Configuration;
@@ -64,6 +67,35 @@ class LocalJobRunnerSmokeTest {
         assertEquals(Integer.valueOf(2), counts.get("apple"));
         assertEquals(Integer.valueOf(1), counts.get("banana"));
         assertEquals(Integer.valueOf(1), counts.get("cherry"));
+    }
+
+    @Test
+    void job3LoadsParamsInMapperSetup() throws Exception {
+        java.nio.file.Path countsDir = Files.createDirectory(tmp.resolve("job3-counts"));
+        java.nio.file.Path paramsDir = Files.createDirectory(tmp.resolve("job3-params"));
+        java.nio.file.Path outputDir = tmp.resolve("job3-out");
+        Files.write(countsDir.resolve("part-r-00000"), "the cat ran\t1,0\n".getBytes(StandardCharsets.UTF_8));
+        Files.write(paramsDir.resolve("part-r-00000"), "1\t1,1,1,1\n".getBytes(StandardCharsets.UTF_8));
+
+        Configuration conf = new Configuration();
+        conf.set("mapreduce.framework.name", "local");
+        conf.set("fs.defaultFS", "file:///");
+        Job job = Job3_DeletedEstimation.createJob(conf,
+                new Path(countsDir.toUri()), new Path(paramsDir.toUri()), new Path(outputDir.toUri()), 4L);
+        job.setNumReduceTasks(2);
+
+        assertTrue(job.waitForCompletion(true), "Job 3 must load params during mapper setup");
+        assertEquals(0L, job.getCounters().findCounter(Job3_DeletedEstimation.Counters.MISSING_PARAMS).getValue());
+        List<String> output = new ArrayList<>();
+        try (java.util.stream.Stream<java.nio.file.Path> files = Files.list(outputDir)) {
+            for (java.nio.file.Path file : (Iterable<java.nio.file.Path>) files::iterator) {
+                if (file.getFileName().toString().startsWith("part-r-")) {
+                    output.addAll(Files.readAllLines(file, StandardCharsets.UTF_8));
+                }
+            }
+        }
+        Collections.sort(output);
+        assertEquals(Collections.singletonList("the cat ran\t0.25"), output);
     }
 
     private static Map<String, Integer> readCounts(Path outputDir) throws IOException {
