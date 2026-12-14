@@ -16,6 +16,10 @@
 # remains the record-level hash filter and does NOT reduce the input scan.
 set -euo pipefail
 
+# AWS SDK/CLI region, matching EMRDriver.REGION. Exported so child processes
+# (aws CLI, java EMRDriver) all use it; not configurable on purpose.
+export AWS_DEFAULT_REGION=us-east-1
+
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
 ROOT=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd)
 cd "$ROOT"
@@ -25,7 +29,6 @@ CORPUS_BUCKET=datasets.elasticmapreduce
 CORPUS_KEY=ngrams/books/20090715/eng-us-all/3gram/data
 # Fallback for --dry-run only; real runs query the object size.
 CORPUS_BYTES=122328606063
-SMALL_PERCENT=5
 SMALL_REGIONS=10
 
 usage() {
@@ -37,6 +40,7 @@ The wrapper fixes impl.style and use.combiner. All flags are optional.
 Load:
   --small                 TRUE 5% load: run on ~5% of the corpus bytes
                           (block-aligned slices from spread offsets; default 10 regions)
+  --small-percent=P       --small percentage of corpus bytes (default 5)
   --small-regions=N       number of spread slices for --small (default 10)
   --small-input=URI       reuse a prebuilt slice file/directory, skip building
   --rebuild-small         rebuild the --small slices even if they already exist
@@ -53,7 +57,7 @@ Output / analysis:
 EMR:
   --bucket=NAME           S3 bucket override
   --release=LABEL         EMR release (default: emr-5.36.0)
-  --instance-count=N      cluster size (default: 2)
+  --instance-count=N      cluster size incl. master (default: 9 = 1 master + 8 core)
   --instance-type=TYPE    instance type (default: m4.large)
   --az=AZ                 availability zone
   --service-role=ROLE     default: EMR_DefaultRole
@@ -83,6 +87,7 @@ case "$COMBINER" in true|false) ;; *) die "combiner must be true or false, got: 
 percent_value=
 use_small=false
 small_regions=$SMALL_REGIONS
+small_percent=5
 small_input=
 rebuild_small=false
 out_root=lab-run
@@ -101,6 +106,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --small)                 use_small=true ;;
         --small-regions=*)       small_regions=${1#*=} ;;
+        --small-percent=*)       small_percent=${1#*=} ;;
         --small-input=*)         small_input=${1#*=} ;;
         --rebuild-small)         rebuild_small=true ;;
         --percent=*)             percent_value=${1#*=} ;;
@@ -142,6 +148,8 @@ case "$percent" in ''|*[!0-9]*) die "--percent must be an integer, got: $percent
 [ "$percent" -ge 1 ] && [ "$percent" -le 100 ] || die "--percent must be in 1..100, got: $percent"
 case "$small_regions" in ''|*[!0-9]*) die "--small-regions must be an integer" ;; esac
 [ "$small_regions" -ge 1 ] || die "--small-regions must be >= 1"
+case "$small_percent" in ''|*[!0-9]*) die "--small-percent must be an integer" ;; esac
+[ "$small_percent" -ge 1 ] && [ "$small_percent" -le 100 ] || die "--small-percent must be in 1..100"
 case "$sample_count" in ''|*[!0-9]*) die "--sample-count must be an integer" ;; esac
 case "$min_rows" in ''|*[!0-9]*) die "--min-rows must be an integer" ;; esac
 case "$timeout_min" in ''|*[!0-9]*) die "--timeout-min must be an integer" ;; esac
@@ -151,7 +159,7 @@ case "$timeout_min" in ''|*[!0-9]*) die "--timeout-min must be an integer" ;; es
 if [ -z "$label" ]; then
     label="$IMPL-combiner-$COMBINER-${percent}pct-$(date +%s)"
     if [ "$use_small" = true ]; then
-        label="$IMPL-combiner-$COMBINER-small${SMALL_PERCENT}pct-$(date +%s)"
+        label="$IMPL-combiner-$COMBINER-small${small_percent}pct-$(date +%s)"
     fi
 fi
 out="$out_root/$label"
@@ -208,7 +216,7 @@ account_bucket() {
     if [ -n "$bucket_opt" ]; then
         printf '%s' "$bucket_opt"
     else
-        aws sts get-caller-identity --query Account --output text
+        printf 'dsp-assignment-2-%s' "$(aws sts get-caller-identity --query Account --output text)"
     fi
 }
 
@@ -216,11 +224,11 @@ account_bucket() {
 # Sets: small_bucket, small_prefix, small_part_mib, small_input, small_total_mib.
 plan_small() {
     local corpus_bytes=$1
-    local total_bytes=$(( corpus_bytes * SMALL_PERCENT / 100 ))
+    local total_bytes=$(( corpus_bytes * small_percent / 100 ))
     small_part_mib=$(( total_bytes / small_regions / 1024 / 1024 ))
     [ "$small_part_mib" -ge 1 ] || die "--small slices would be smaller than 1 MiB"
     small_total_mib=$(( small_part_mib * small_regions ))
-    small_prefix="lab-input/3gram-small-${SMALL_PERCENT}pct-${small_regions}r-${small_part_mib}mib"
+    small_prefix="lab-input/3gram-small-${small_percent}pct-${small_regions}r-${small_part_mib}mib"
     small_input="s3://$small_bucket/$small_prefix/"
 }
 

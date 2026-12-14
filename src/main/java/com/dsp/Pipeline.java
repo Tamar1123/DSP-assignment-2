@@ -78,7 +78,10 @@ public class Pipeline extends Configured implements Tool {
     // sample.percent: keeps a fixed share of trigrams (by hash of the trigram text).
     private static boolean sampled(Configuration conf, Text line) {
         int percent = conf.getInt("sample.percent", 100);
-        String ngram = line.toString().split("\t")[0];
+        // indexOf instead of split("\t"): no Pattern is compiled per record.
+        String text = line.toString();
+        int tab = text.indexOf('\t');
+        String ngram = tab >= 0 ? text.substring(0, tab) : text;
         return (ngram.hashCode() & Integer.MAX_VALUE) % 100 < percent;
     }
 

@@ -47,7 +47,10 @@ public final class EMRDriver {
         String serviceRole = "EMR_DefaultRole";
         String jobFlowRole = "EMR_EC2_DefaultRole";
         String az = null;
-        int instanceCount = 2;
+        // Default to a real cluster: 1 master + 8 core = 8 worker machines.
+        // EMR's instance-count includes the master. Override with --instance-count /
+        // --instance-type; the scripts do not set these, so these defaults apply.
+        int instanceCount = 9;
         String instanceType = "m4.large";
         String bucketOverride = null;
 

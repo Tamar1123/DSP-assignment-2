@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.conf.Configured;
@@ -37,6 +38,13 @@ public abstract class NgramParser<V extends Writable> extends Configured impleme
 
   public static final String STOPWORDS_PATH = "stopwords.path";
 
+  // Compile-time zone: these patterns are compiled once per JVM/task, never per record.
+  // Job 1 sees ~10^9 input lines, so String.matches()/String.split() (which compile a
+  // Pattern on every call) would recompile them line by line.
+  private static final Pattern TRIGRAM_PATTERN = Pattern.compile("\\p{L}+ \\p{L}+ \\p{L}+");
+  private static final Pattern TAB = Pattern.compile("\t");
+  private static final Pattern SPACE = Pattern.compile(" ");
+
   private Job job; // last submitted job, kept so callers can read its counters
 
   // Mapper shared by all modes: validates lines, drops stop-word trigrams,
@@ -65,15 +73,15 @@ public abstract class NgramParser<V extends Writable> extends Configured impleme
 
     @Override
     public void map(LongWritable offset, Text line, Context context) throws IOException, InterruptedException {
-      String[] fields = line.toString().split("\t");
+      String[] fields = TAB.split(line.toString());
       if (fields.length < 3) {
         return; // malformed line
       }
       String ngram = fields[0];
-      if (!ngram.matches("\\p{L}+ \\p{L}+ \\p{L}+")) {
+      if (!TRIGRAM_PATTERN.matcher(ngram).matches()) {
         return; // must be exactly 3 alphabetic words
       }
-      String[] words = ngram.split(" ");
+      String[] words = SPACE.split(ngram);
       for (String word : words) {
         if (stopWords.contains(word.toLowerCase(Locale.ROOT))) {
           return; // drop trigrams that contain a stop word
