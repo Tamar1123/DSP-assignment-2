@@ -84,7 +84,7 @@ You must provide **two separate implementations** controllable via configuration
   2. Frequency parameter table from Job 2 (`r \t "N_r^0,N_r^1,T_r^{01},T_r^{10}"`), plus total corpus size `N` passed via Hadoop `Configuration`.
 * **Execution Strategy (Map-Side Join):**
   * The parameter table is tiny — one row per distinct frequency `r`, four `long`s per row — so **each mapper loads it in `setup()`** into an in-memory `r -> (N_r^0, N_r^1, T_r^{01}, T_r^{10})` map and closes over it while streaming the Job 1 counts. There is **no reduce-side join, no secondary sort on `(r, tag)` and no reduce partitioner**; `Job3_DeletedEstimation.createJob` sets `setNumReduceTasks(0)`, so map output is written directly as `part-m-*`.
-  * Memory assumption: one parameter row per distinct frequency `r` (a few thousand longs at most). Nothing maps `r` to its **list of n-grams**, which is what makes the join scalable.
+  * Memory assumption: one parameter row per distinct frequency `r` (roughly 10^3–10^6 rows, four longs each, well under the 1 GB map heap). Nothing maps `r` to its **list of n-grams**, which is what makes the join scalable.
   * **One lookup per trigram.** For `w` with `(r0, r1)` let `r = r0 + r1`:
     $$P_{del}(w_1, w_2, w_3) = \frac{T_{r}^{01} + T_{r}^{10}}{N \cdot (N_{r}^0 + N_{r}^1)}$$
   * **0/0 is skipped:** if `N_r^0 + N_r^1 == 0` the trigram gets no probability and increments counter `ZERO_DENOMINATOR_TRIGRAMS` (the row itself increments `ZERO_DENOMINATOR_PARAMS`). This is expected, not an error.

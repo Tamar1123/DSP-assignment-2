@@ -189,7 +189,7 @@ balanced.
   (`r0`, `r1`, and the two-sided marker). The stripes variant merges those records in
   memory per bucket before emitting them.
 - **Job 3 (deleted estimation).** Map-only. Each mapper loads the tiny parameter table
-  (`r -> N0, N1, T01, T10`, a few longs per distinct frequency — not a list of n-grams)
+  (`r -> N0, N1, T01, T10`, four longs per distinct frequency — roughly 10^3–10^6 rows, not a list of n-grams)
   and computes `P_del`; map output is written directly, with no join shuffle.
 - **Job 4 (order + normalization).** Range-partitions on `w1` so concatenated
   `part-r-*` files are globally ordered; groups `(w1, w2)`, normalizes to
