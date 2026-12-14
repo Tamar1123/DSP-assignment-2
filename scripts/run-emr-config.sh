@@ -16,6 +16,10 @@
 # remains the record-level hash filter and does NOT reduce the input scan.
 set -euo pipefail
 
+# AWS SDK/CLI region, matching EMRDriver.REGION. Exported so child processes
+# (aws CLI, java EMRDriver) all use it; not configurable on purpose.
+export AWS_DEFAULT_REGION=us-east-1
+
 SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd)
 ROOT=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd)
 cd "$ROOT"
@@ -53,7 +57,7 @@ Output / analysis:
 EMR:
   --bucket=NAME           S3 bucket override
   --release=LABEL         EMR release (default: emr-5.36.0)
-  --instance-count=N      cluster size (default: 2)
+  --instance-count=N      cluster size incl. master (default: 9 = 1 master + 8 core)
   --instance-type=TYPE    instance type (default: m4.large)
   --az=AZ                 availability zone
   --service-role=ROLE     default: EMR_DefaultRole
