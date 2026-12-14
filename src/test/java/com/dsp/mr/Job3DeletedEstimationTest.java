@@ -169,7 +169,7 @@ class Job3DeletedEstimationTest {
             "the cat\tsat:1:1,ran:1:0"
         ), StandardCharsets.UTF_8);
         Files.write(paramsDir.resolve("part-r-00000"), Arrays.asList(
-            "1\t1,1,1,1"
+            "1\t1,1,1,1", "2\t1,1,1,1"
         ), StandardCharsets.UTF_8);
 
         Configuration conf = new Configuration();
