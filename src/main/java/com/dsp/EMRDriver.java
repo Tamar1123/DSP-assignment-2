@@ -28,7 +28,7 @@ public final class EMRDriver {
     private static final String USAGE = "usage: EMRDriver <pairs|stripes> <true|false> "
             + "[--percent=N] [--input=URI] [--release=LABEL] [--service-role=ROLE] "
             + "[--job-flow-role=ROLE] [--az=AZ] [--instance-count=N] [--instance-type=TYPE] "
-            + "[--bucket=NAME] [--read-test] [--dry-run]";
+            + "[--bucket=NAME] [--reducers=N] [--read-test] [--dry-run]";
 
     public static void main(String[] args) {
         if (args.length < 2) {
@@ -53,6 +53,7 @@ public final class EMRDriver {
         int instanceCount = 9;
         String instanceType = "m4.large";
         String bucketOverride = null;
+        int reducersFlag = 0;
 
         for (String flag : flags) {
             if (flag.startsWith("--percent=")) {
@@ -73,6 +74,12 @@ public final class EMRDriver {
                 instanceType = flag.substring("--instance-type=".length());
             } else if (flag.startsWith("--bucket=")) {
                 bucketOverride = flag.substring("--bucket=".length());
+            } else if (flag.startsWith("--reducers=")) {
+                reducersFlag = Integer.parseInt(flag.substring("--reducers=".length()));
+                if (reducersFlag < 0) {
+                    System.err.println("--reducers must be >= 0");
+                    return;
+                }
             } else if (!flag.equals("--dry-run") && !flag.equals("--read-test")) {
                 System.err.println("Unknown flag: " + flag);
                 System.err.println(USAGE);
@@ -83,8 +90,9 @@ public final class EMRDriver {
         String bucket = dryRun ? "dsp-assignment-2-000000000000"
                 : (bucketOverride != null ? bucketOverride : bucketName());
         String run = impl + "-combiner-" + combiner + "-" + percent + "pct-" + System.currentTimeMillis();
+        int reducers = reducersFlag > 0 ? reducersFlag : defaultReducers(instanceCount);
         RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent, readTest,
-                input, release, serviceRole, jobFlowRole, az, instanceCount, instanceType);
+                input, release, serviceRole, jobFlowRole, az, instanceCount, instanceType, reducers);
 
         if (dryRun) {
             System.out.println(request);
@@ -104,13 +112,17 @@ public final class EMRDriver {
     private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
                                                   int percent, boolean readTest, String input,
                                                   String release, String serviceRole, String jobFlowRole,
-                                                  String az, int instanceCount, String instanceType) {
+                                                  String az, int instanceCount, String instanceType,
+                                                  int reducers) {
         String base = "s3://" + bucket;
 
         List<String> stepArgs = new ArrayList<>();
         stepArgs.add("-Dimpl.style=" + impl);
         stepArgs.add("-Duse.combiner=" + combiner);
         stepArgs.add("-Dsample.percent=" + percent);
+        if (reducers > 0) {
+            stepArgs.add("-Dreducers=" + reducers);
+        }
         if (readTest) {
             stepArgs.add("-Dparams.path=" + base + "/no-table");
         }
@@ -146,6 +158,13 @@ public final class EMRDriver {
                 .withInstances(instances)
                 .withSteps(step)
                 .withLogUri(base + "/logs/");
+    }
+
+    // Auto reducer count: 2 x worker machines (the EMR instance count includes the master).
+    // 0 means no override, so Pipeline keeps the Hadoop default.
+    static int defaultReducers(int instanceCount) {
+        int workers = instanceCount - 1;
+        return workers > 0 ? 2 * workers : 0;
     }
 
     private static void upload(String bucket) {

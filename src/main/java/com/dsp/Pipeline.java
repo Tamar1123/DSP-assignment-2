@@ -22,6 +22,9 @@ import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 
 public class Pipeline extends Configured implements Tool {
 
+    static final String REDUCERS_KEY = "reducers";
+    static final String BUCKETS_KEY = "job2.buckets";
+
     @Override
     public int run(String[] args) throws Exception {
         if (args.length != 3) {
@@ -35,6 +38,7 @@ public class Pipeline extends Configured implements Tool {
         Path params = (ready != null) ? new Path(ready) : new Path(args[1], "job2_params");
         Path probs = new Path(args[1], "job3_probs");
         Path result = new Path(args[1], "final");
+        int reducers = reducers(getConf());
         Job job1 = createJob1(getConf(), new Path(args[0]), counts, args[2]);
         Job job2 = (ready != null) ? null : createJob2(getConf(), counts, params);
         if (!job1.waitForCompletion(true)) {             
@@ -53,6 +57,7 @@ public class Pipeline extends Configured implements Tool {
         }
         Job job3 = Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params, probs, n,
                 Job4_SecondarySort.IMPL_STRIPES.equals(impl));
+        applyReducers(job3, reducers);
         if (!job3.waitForCompletion(true)) {
             return 1;
         }
@@ -69,6 +74,7 @@ public class Pipeline extends Configured implements Tool {
             return 1;
         }
         Job job4 = Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result);
+        applyReducers(job4, reducers);
         if (!job4.waitForCompletion(true)) {
             return 1;
         }
@@ -142,8 +148,24 @@ public class Pipeline extends Configured implements Tool {
         }
         FileInputFormat.addInputPath(job, input);
         FileOutputFormat.setOutputPath(job, output);
+        applyReducers(job, reducers(conf));
         job.addCacheFile(new URI(stopWords + "#eng-stopwords.txt"));
         return job;
+    }
+
+    // reducers: optional -Dreducers=N. 0 (default) keeps the Hadoop default; negative is rejected.
+    static int reducers(Configuration conf) {
+        int reducers = conf.getInt(REDUCERS_KEY, 0);
+        if (reducers < 0) {
+            throw new IllegalArgumentException(REDUCERS_KEY + " must be >= 0, got " + reducers);
+        }
+        return reducers;
+    }
+
+    static void applyReducers(Job job, int reducers) {
+        if (reducers > 0) {
+            job.setNumReduceTasks(reducers);
+        }
     }
 
     // impl.style selects the variant for Job 1 (NgramParserPairs or NgramParserStripes output),
@@ -153,12 +175,22 @@ public class Pipeline extends Configured implements Tool {
     // Job2Parser.R_INDEX_ASSUMPTION). A supplied params.path bypasses Job 2.
     static Job createJob2(Configuration conf, Path trigramCounts, Path output) throws Exception {
         String impl = conf.get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
+        int reducers = reducers(conf);
+        Job job;
         if (Job4_SecondarySort.IMPL_PAIRS.equals(impl)) {
-            return Job2ParserPairs.createJob(conf, trigramCounts, output);
+            job = Job2ParserPairs.createJob(conf, trigramCounts, output);
         } else if (Job4_SecondarySort.IMPL_STRIPES.equals(impl)) {
-            return Job2ParserStripes.createJob(conf, trigramCounts, output);
+            // Stripes shuffle by bucket = key % job2.buckets; one bucket per reducer.
+            Configuration stripeConf = new Configuration(conf);
+            if (reducers > 0) {
+                stripeConf.setInt(BUCKETS_KEY, reducers);
+            }
+            job = Job2ParserStripes.createJob(stripeConf, trigramCounts, output);
+        } else {
+            throw new IllegalArgumentException("Unknown " + Job4_SecondarySort.IMPL_KEY + ": " + impl);
         }
-        throw new IllegalArgumentException("Unknown " + Job4_SecondarySort.IMPL_KEY + ": " + impl);
+        applyReducers(job, reducers);
+        return job;
     }
     
 }

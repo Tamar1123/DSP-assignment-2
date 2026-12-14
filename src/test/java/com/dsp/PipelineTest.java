@@ -191,4 +191,38 @@ class PipelineTest {
         }
         assertDoesNotThrow(() -> createJob2(localConf()));
     }
+
+    @Test
+    void reducersAreAppliedToJob2Pairs() throws Exception {
+        Configuration conf = localConf();
+        conf.setInt("reducers", 3);
+        assertEquals(3, createJob2(conf).getConfiguration().getInt("mapreduce.job.reduces", 1));
+    }
+
+    @Test
+    void reducersSetStripesBucketsForJob2() throws Exception {
+        Configuration conf = localConf();
+        conf.set(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_STRIPES);
+        conf.setInt("reducers", 4);
+        Job job = createJob2(conf);
+        assertEquals(4, job.getConfiguration().getInt("mapreduce.job.reduces", 1));
+        assertEquals(4, job.getConfiguration().getInt("job2.buckets", 1));
+        assertEquals(1, conf.getInt("job2.buckets", 1), "caller configuration must not be modified");
+    }
+
+    @Test
+    void unsetReducersKeepsHadoopDefaultAndOneBucket() throws Exception {
+        Configuration conf = localConf();
+        conf.set(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_STRIPES);
+        Job job = createJob2(conf);
+        assertEquals(1, job.getConfiguration().getInt("mapreduce.job.reduces", 1));
+        assertEquals(1, job.getConfiguration().getInt("job2.buckets", 1));
+    }
+
+    @Test
+    void negativeReducersAreRejected() {
+        Configuration conf = localConf();
+        conf.setInt("reducers", -1);
+        assertThrows(IllegalArgumentException.class, () -> createJob2(conf));
+    }
 }
