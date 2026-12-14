@@ -190,43 +190,37 @@ public class Job4_SecondarySort {
             }        
     }
 
-    // Sums marker values per prefix before the real records arrive (markers sort first).
-    // Real records (finite probability) are passed through unchanged.
+    // Collapses the per-trigram marker records of one prefix into a single marker sum
+    // on each map task (all markers of a prefix share one key). Real records (finite
+    // probability) are unique per key and pass through unchanged.
     public static class OrderInversionCombiner extends Reducer<TrigramProbKey, Text, TrigramProbKey, Text> {
         @Override
         protected void reduce(TrigramProbKey key, Iterable<Text> values, Context context)
                 throws IOException, InterruptedException {
-            String w1 = key.getW1();
-            String w2 = key.getW2();
-            double sum = 0;
-            boolean sawMarker = false;
-            boolean flushed = false;
-            for (Text value : values) {
-                if (Double.isInfinite(key.getProbability())) {
+            if (Double.isInfinite(key.getProbability())) {
+                double sum = 0;
+                for (Text value : values) {
                     sum += Double.parseDouble(value.toString());
-                    sawMarker = true;
-                    continue;
                 }
-                // Emit the marker sum before the first real record so the sort order holds.
-                if (sawMarker && !flushed) {
-                    context.write(new TrigramProbKey(w1, w2, "", Double.POSITIVE_INFINITY),
-                            new Text(String.valueOf(sum)));
-                    flushed = true;
-                }
-                context.write(key, value);
+                context.write(key, new Text(String.valueOf(sum)));
+                return;
             }
-            if (sawMarker && !flushed) {
-                context.write(new TrigramProbKey(w1, w2, "", Double.POSITIVE_INFINITY),
-                        new Text(String.valueOf(sum)));
-            }
+            context.write(key, values.iterator().next());
         }
     }
 
     public static class PairsReducer extends Reducer<TrigramProbKey, Text, Text, Text> {
+        private String lastPrefix;
+        private boolean zeroSumCounted;
 
         @Override
         protected void reduce(TrigramProbKey key, Iterable<Text> values, Context context)
                 throws IOException, InterruptedException {
+            String prefix = key.getW1() + " " + key.getW2();
+            if (!prefix.equals(lastPrefix)) {
+                lastPrefix = prefix;
+                zeroSumCounted = false;
+            }
             double total = 0;
             for (Text value : values) {
                 if (Double.isInfinite(key.getProbability())) {
@@ -234,11 +228,15 @@ public class Job4_SecondarySort {
                     continue;
                 }
                 if (total <= 0) {
-                    context.getCounter(Counters.ZERO_PREFIX_SUM).increment(1);
+                    // Count each affected prefix once, not once per trigram.
+                    if (!zeroSumCounted) {
+                        zeroSumCounted = true;
+                        context.getCounter(Counters.ZERO_PREFIX_SUM).increment(1);
+                    }
                     return;
                 }
                 context.write(
-                    new Text(key.getW1() + " " + key.getW2() + " " + key.getW3()),
+                    new Text(prefix + " " + key.getW3()),
                     new Text(plain(key.getProbability() / total))
                 );
             }
