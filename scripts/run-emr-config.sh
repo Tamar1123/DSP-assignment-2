@@ -180,6 +180,7 @@ started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 cluster=
 step=
 step_completed=false
+cluster_terminated=false
 termination_requested=false
 input_uri=
 run_s3=
@@ -201,10 +202,10 @@ elif [ "$load" = percent-only ]; then
 fi
 
 request_cluster_termination() {
-    if [ -n "$cluster" ] && [ "$step_completed" != true ] \
+    if [ -n "$cluster" ] && [ "$cluster_terminated" != true ] \
             && [ "$termination_requested" != true ]; then
         termination_requested=true
-        echo "[terminate] requesting termination of unfinished cluster $cluster" >&2
+        echo "[terminate] requesting termination of cluster $cluster" >&2
         if ! aws emr terminate-clusters --cluster-ids "$cluster" >/dev/null 2>&1; then
             echo "[warn] could not request termination of cluster $cluster" >&2
             termination_requested=false
@@ -225,7 +226,6 @@ on_exit() {
 on_signal() {
     local signal=$1 exit_status=$2
     echo "[error] received $signal; aborting" >&2
-    step_completed=false
     exit "$exit_status"
 }
 
@@ -428,8 +428,11 @@ if [ "$step_failed" = true ]; then
     request_cluster_termination || true
 else
     echo "[wait] cluster termination (bounded by the AWS CLI waiter)"
-    if ! aws emr wait cluster-terminated --cluster-id "$cluster"; then
-        echo "[warn] cluster did not reach TERMINATED via waiter" >&2
+    if aws emr wait cluster-terminated --cluster-id "$cluster"; then
+        cluster_terminated=true
+    else
+        echo "[warn] cluster did not reach TERMINATED via the waiter; requesting termination" >&2
+        request_cluster_termination || true
     fi
 fi
 
@@ -437,9 +440,9 @@ echo "[download] logs"
 mkdir -p "$out/logs"
 logs_ready=false
 for attempt in $(seq 1 10); do
+    # syslog.gz is the file that carries the Hadoop counters, so wait for exactly that
+    # one. stdout.gz may arrive much earlier and would not let the counter check pass.
     if aws s3api head-object --bucket "$bucket" --key "logs/$cluster/steps/$step/syslog.gz" \
-            >/dev/null 2>&1 \
-            || aws s3api head-object --bucket "$bucket" --key "logs/$cluster/steps/$step/stdout.gz" \
             >/dev/null 2>&1; then
         logs_ready=true
         break
@@ -447,7 +450,7 @@ for attempt in $(seq 1 10); do
     [ "$attempt" -ge 10 ] || sleep 30
 done
 if [ "$logs_ready" != true ]; then
-    echo "[warn] step logs did not appear in S3 after 10 checks" >&2
+    echo "[warn] step syslog.gz did not appear in S3 after 10 checks; counters will be missing" >&2
 fi
 if ! aws s3 cp --recursive --only-show-errors \
         "s3://$bucket/logs/$cluster/steps/$step/" "$out/logs/"; then
@@ -455,16 +458,51 @@ if ! aws s3 cp --recursive --only-show-errors \
 fi
 
 echo "[download] outputs"
-for d in job1_counts job2_params job3_probs final; do
-    mkdir -p "$out/s3-output/$d"
-    if ! aws s3 sync --only-show-errors "$run_s3/$d" "$out/s3-output/$d"; then
-        echo "[warn] missing output: $run_s3/$d" >&2
+download_output() {
+    local name=$1
+    mkdir -p "$out/s3-output/$name"
+    if ! aws s3 sync --only-show-errors "$run_s3/$name" "$out/s3-output/$name"; then
+        die "could not download $run_s3/$name; the analysis needs it"
     fi
+}
+
+# Downloaded part files for one output directory. Empty part files are legitimate
+# reducer output (an empty partition still writes part-r-NNNNN), so completeness is
+# checked on all parts while require_parts insists on at least one non-empty part.
+part_count() {
+    find "$out/s3-output/$1" -maxdepth 1 -type f -name 'part-*' \
+        | wc -l | tr -d ' '
+}
+
+nonempty_part_count() {
+    find "$out/s3-output/$1" -maxdepth 1 -type f -name 'part-*' -size +0c \
+        | wc -l | tr -d ' '
+}
+
+require_parts() {
+    local name=$1
+    if [ "$(nonempty_part_count "$name")" -lt 1 ]; then
+        die "no non-empty $name/part-* file was downloaded; cannot analyze"
+    fi
+}
+
+for d in job1_counts job2_params job3_probs final; do
+    download_output "$d"
 done
 
-if ! find "$out/s3-output/final" -maxdepth 1 -type f -name 'part-*' -size +0c -print -quit | grep -q .; then
-    echo "[error] no non-empty final/part-* file was downloaded; cannot analyze" >&2
-    exit 1
+# Job 4 needs the counts (analyzer join) and Job 3 the parameters; both must be real.
+require_parts job1_counts
+require_parts job3_probs
+require_parts final
+
+# An incomplete sync would otherwise silently analyze a partial knowledge base.
+if ! s3_final_listing=$(aws s3 ls "$run_s3/final/"); then
+    die "could not list $run_s3/final/ to verify the download"
+fi
+s3_part_count=$(printf '%s\n' "$s3_final_listing" | grep -c ' part-' || true)
+local_final_count=$(part_count final)
+if [ "$local_final_count" -lt "$s3_part_count" ]; then
+    die "downloaded $local_final_count of $s3_part_count final/part-* files from $run_s3/final/"
 fi
 
 echo "[analyze]"

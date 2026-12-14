@@ -320,6 +320,35 @@ class Job4SecondarySortTest {
         ), Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8));
     }
 
+    // NaN/Infinity parse as doubles but cannot be normalized or summed, and a negative
+    // probability is impossible; all three are dropped and counted like malformed values.
+    @Test
+    void nonFiniteAndNegativeProbabilitiesAreDroppedInBothModes() throws Exception {
+        java.nio.file.Path inputFile = tmp.resolve("nonfinite.txt");
+        Files.write(inputFile, Arrays.asList(
+            "a b c\tNaN",
+            "a b d\tInfinity",
+            "a b e\t-Infinity",
+            "a b f\t-0.5",
+            "a b g\t0.5"
+        ), StandardCharsets.UTF_8);
+
+        for (String impl : Arrays.asList(Job4_SecondarySort.IMPL_PAIRS, Job4_SecondarySort.IMPL_STRIPES)) {
+            Configuration conf = new Configuration();
+            conf.set("mapreduce.framework.name", "local");
+            conf.set("fs.defaultFS", "file:///");
+            conf.set(Job4_SecondarySort.IMPL_KEY, impl);
+            java.nio.file.Path out = tmp.resolve("nonfinite-out-" + impl);
+
+            Job job = Job4_SecondarySort.createJob(conf, new Path(inputFile.toUri()), new Path(out.toUri()));
+            assertTrue(job.waitForCompletion(true));
+
+            assertEquals(4, counter(job, Job4_SecondarySort.Counters.NON_VALID_PROB), impl);
+            assertEquals(Arrays.asList("a b g\t1"),
+                Files.readAllLines(out.resolve("part-r-00000"), StandardCharsets.UTF_8), impl);
+        }
+    }
+
     @Test
     void unknownImplStyleIsRejected() {
         Configuration conf = new Configuration();

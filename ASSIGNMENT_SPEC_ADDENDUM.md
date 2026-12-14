@@ -87,10 +87,10 @@ You must provide **two separate implementations** controllable via configuration
   * Memory assumption: one parameter row per distinct frequency `r` (roughly 10^3–10^6 rows, four longs each, well under the 1 GB map heap). Nothing maps `r` to its **list of n-grams**, which is what makes the join scalable.
   * **One lookup per trigram.** For `w` with `(r0, r1)` let `r = r0 + r1`:
     $$P_{del}(w_1, w_2, w_3) = \frac{T_{r}^{01} + T_{r}^{10}}{N \cdot (N_{r}^0 + N_{r}^1)}$$
-  * **0/0 is skipped:** if `N_r^0 + N_r^1 == 0` the trigram gets no probability and increments counter `ZERO_DENOMINATOR_TRIGRAMS` (the row itself increments `ZERO_DENOMINATOR_PARAMS`). This is expected, not an error.
+  * **0/0 is skipped:** if `N_r^0 + N_r^1 == 0` the trigram gets no probability and increments counter `ZERO_DENOMINATOR_TRIGRAMS` (the first such row in a mapper task increments the diagnostic `ZERO_DENOMINATOR_PARAMS`, once per task — not once per row). This is expected, not an error.
   * **Real errors:** an absent row `r` increments `MISSING_PARAMS`; `Pipeline` fails (returns 1) if it is > 0. Global `N == 0` (empty retained corpus) is a separate hard error.
   * Emit: Key: `Text("w1 w2 w3")`, Value: `DoubleWritable(probability)`.
-  * Failure counters (`BAD_PARAMS_LINE`, `BAD_TRIGRAM_LINE`, `MISSING_PARAMS`, `DUPLICATE_PARAMS`) increment at most once per map task and make `Pipeline` fail; `ZERO_DENOMINATOR_PARAMS` and `ZERO_DENOMINATOR_TRIGRAMS` count the expected 0/0 skips per row and per trigram.
+  * Failure counters (`BAD_PARAMS_LINE`, `BAD_TRIGRAM_LINE`, `MISSING_PARAMS`, `DUPLICATE_PARAMS`) increment at most once per map task and make `Pipeline` fail; `ZERO_DENOMINATOR_PARAMS` increments once per map task (a diagnostic signal) and `ZERO_DENOMINATOR_TRIGRAMS` counts the expected 0/0 skips per trigram.
 
 ---
 
@@ -102,7 +102,7 @@ You must provide **two separate implementations** controllable via configuration
 * **`pairs` Mode (Value-to-Key Secondary Sort):**
   * **Composite Key (`TrigramProbKey implements WritableComparable<TrigramProbKey>`):**
     * Fields: `String w1`, `String w2`, `String w3`, `double probability`.
-    * `compareTo()`: (1) `w1` ASC, (2) `w2` ASC, (3) `probability` DESC (`Double.compare(other.probability, this.probability)`), (4) `w3` ASC (tie-breaker).
+    * `compareTo()`: (1) `w1` ASC, (2) `w2` ASC, (3) `probability` DESC (`Double.compare(other.probability, this.probability)`), (4) `w3` ASC (tie-breaker). The `w1`/`w2`/`w3` comparisons use Unicode **code-point** order (UTF-8 / Hadoop `Text` order, same as Python), not UTF-16 `String.compareTo`; the two differ only for supplementary characters, where `String.compareTo` would put a surrogate pair below U+E000..U+FFFF. `PrefixGroupingComparator` uses the same comparison for `w1`/`w2`, so grouping and sorting agree.
   * **Order inversion (one marker per prefix, not per trigram).** For each input trigram the mapper emits a `+inf` marker keyed by the prefix `(w1, w2)` whose value is the trigram's joint probability, plus the real record `(w1, w2, w3, prob)`. The marker sorts first within the prefix, so the Reducer learns the prefix total before the first trigram and can stream — **O(1) reducer memory**. A combiner sums the `+inf` markers of one map task into one marker per prefix (summation is associative), so the shuffle carries at most one marker per prefix per map task instead of one per trigram.
   * **Partitioner (`PrefixPartitioner extends Partitioner<TrigramProbKey, Text>`):** a **total-order range partition on `w1`**, not a hash of `(w1, w2)` (the value type is `Text`, the probability payload). `RangePartitioning` places boundaries at quantiles of a smoothed English word-initial frequency model over an alphabet that follows `String.compareTo` order: uppercase `A..Z`, then lowercase `a..z`, then every remaining character at or above U+0080. Counting boundaries `<= w1` is therefore monotone in `w1`: keys with the same `w1` share a partition, partition numbers ascend with `w1`, and concatenating `part-r-*` in index order yields global `w1 w2` order. Several boundaries may coincide (empty partitions are allowed).
 * **`stripes` Mode:**

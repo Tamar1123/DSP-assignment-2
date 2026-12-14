@@ -20,12 +20,16 @@ Usage: analyze-run.py --dir DIR [--seed N] [--sample-count 100] [--min-rows 5]
        [--skip-joint-check]  Skip an additional full job3_probs scan on very large
        runs; this saves I/O but disables the final-vs-joint probability cross-check.
 
-The run fails when final prefixes are not ascending, probabilities are not
-sorted descending within a prefix, or any prefix probability sum violates 1.0.
+The run fails (non-zero exit) when final prefixes are not ascending, probabilities
+are not sorted descending within a prefix, any prefix probability sum violates 1.0,
+any final or joint probability is non-finite (NaN/Inf), or (unless
+--skip-joint-check) job3_probs is missing/empty or the final-vs-joint conditional
+probabilities differ by more than JOINT_TOLERANCE = 1e-12.
 """
 import argparse
 import glob
 import gzip
+import math
 import os
 import random
 import re
@@ -45,6 +49,7 @@ CURATED = [
     "Spilled Records",
 ]
 PREFIX_SUM_TOLERANCE = 1e-9
+JOINT_TOLERANCE = 1e-12
 
 
 def die(msg):
@@ -147,6 +152,7 @@ def scan_final(directory, sample_count, min_rows, seed):
     rng = random.Random(seed)
     sampled = []
     qualifying_count = row_count = prefix_count = zero_rows = sum_violations = 0
+    non_finite_rows = 0
     ascending = within_sorted = True
     sum_min = sum_max = None
     previous_prefix = previous_w3 = None
@@ -163,7 +169,9 @@ def scan_final(directory, sample_count, min_rows, seed):
         prefix_count += 1
         sum_min = probability_sum if sum_min is None else min(sum_min, probability_sum)
         sum_max = probability_sum if sum_max is None else max(sum_max, probability_sum)
-        if abs(probability_sum - 1.0) > PREFIX_SUM_TOLERANCE:
+        # abs(nan - 1.0) > tolerance is False, so a NaN sum needs an explicit check.
+        if not math.isfinite(probability_sum) \
+                or abs(probability_sum - 1.0) > PREFIX_SUM_TOLERANCE:
             sum_violations += 1
         if global_max is None or (count, prefix) > (global_max_rows, global_max):
             global_max, global_max_rows = prefix, count
@@ -179,6 +187,8 @@ def scan_final(directory, sample_count, min_rows, seed):
 
     for prefix, w3, probability in iter_final_rows(directory):
         row_count += 1
+        if not math.isfinite(probability):
+            non_finite_rows += 1
         if probability == 0.0:
             zero_rows += 1
         if current_prefix is None:
@@ -217,6 +227,7 @@ def scan_final(directory, sample_count, min_rows, seed):
         "prefix_sum_max": sum_max,
         "prefix_sum_violations": sum_violations,
         "zero_probability_rows": zero_rows,
+        "non_finite_probability_rows": non_finite_rows,
         "qualifying_prefix_count": qualifying_count,
         "global_max": global_max,
         "global_max_rows": global_max_rows,
@@ -287,6 +298,11 @@ def load_joint(directory, sampled_prefixes):
 
 
 def verify(stats, sampled_rows, joint, joint_present, skip_joint, out_path):
+    """Write verification.txt and return (lines, joint_failure).
+
+    joint_failure is None when the final-vs-joint cross-check passed or was skipped,
+    otherwise a message describing why it failed.
+    """
     lines = [
         f"prefixes_ascending={stats['prefixes_ascending']}",
         f"probabilities_descending_within_prefix={stats['probabilities_descending_within_prefix']}",
@@ -297,29 +313,46 @@ def verify(stats, sampled_rows, joint, joint_present, skip_joint, out_path):
         f"prefix_sum_tolerance={PREFIX_SUM_TOLERANCE:.1g}",
         f"prefix_sum_violations={stats['prefix_sum_violations']}",
     ]
+    joint_failure = None
     if skip_joint:
         lines.append("max_abs_error_final_vs_joint=skipped (--skip-joint-check)")
     elif not joint_present:
         lines.append("max_abs_error_final_vs_joint=missing job3_probs")
+        joint_failure = "job3_probs is missing or empty; the final-vs-joint check cannot run"
     elif not sampled_rows:
         lines.append("max_abs_error_final_vs_joint=no sampled prefixes")
     else:
         joint_sums = {}
+        non_finite = any(not math.isfinite(p) for p in joint.values())
         for (w1, w2, _), probability in joint.items():
             prefix = (w1, w2)
             joint_sums[prefix] = joint_sums.get(prefix, 0.0) + probability
         worst = 0.0
         for prefix, entries in sampled_rows.items():
             total = joint_sums.get(prefix, 0.0)
+            if not math.isfinite(total):
+                non_finite = True
             for w3, probability in entries:
                 value = joint.get((prefix[0], prefix[1], w3), 0.0)
                 expected = value / total if total > 0 else 0.0
+                if not math.isfinite(expected) or not math.isfinite(probability):
+                    non_finite = True
+                    continue
                 worst = max(worst, abs(expected - probability))
+        if non_finite:
+            worst = float("inf")
         lines.append(f"max_abs_error_final_vs_joint={worst:.3g}")
+        lines.append(f"joint_tolerance={JOINT_TOLERANCE:.1g}")
+        if non_finite:
+            joint_failure = "non-finite (NaN/Inf) probability in final/ or job3_probs/"
+        elif worst > JOINT_TOLERANCE:
+            joint_failure = (f"max_abs_error_final_vs_joint={worst:.3g} exceeds "
+                             f"tolerance {JOINT_TOLERANCE:.1g}")
     lines.append(f"zero_probability_rows={stats['zero_probability_rows']}")
+    lines.append(f"non_finite_probability_rows={stats['non_finite_probability_rows']}")
     with open(out_path, "w") as fh:
         fh.write("\n".join(lines) + "\n")
-    return lines
+    return lines, joint_failure
 
 
 def write_counters(directory, meta, stdout_values, blocks):
@@ -450,8 +483,8 @@ def main():
 
     counters_path = write_counters(directory, meta, stdout_values, blocks)
     verification_path = os.path.join(directory, "verification.txt")
-    verification = verify(stats, sampled_rows, joint, joint_present,
-                          args.skip_joint_check, verification_path)
+    verification, joint_failure = verify(stats, sampled_rows, joint, joint_present,
+                                         args.skip_joint_check, verification_path)
     winner, winner_rows = write_sample(
         directory, sampled, sampled_rows, counts, joint, seed, args.sample_count,
         args.min_rows, stats["qualifying_prefix_count"], stats)
@@ -474,6 +507,11 @@ def main():
         failures.append("probabilities_descending_within_prefix=False")
     if stats["prefix_sum_violations"] > 0:
         failures.append(f"prefix_sum_violations={stats['prefix_sum_violations']}")
+    if stats["non_finite_probability_rows"] > 0:
+        failures.append(
+            f"non_finite_probability_rows={stats['non_finite_probability_rows']}")
+    if joint_failure:
+        failures.append(joint_failure)
     for failure in failures:
         print(f"[analyze] FAIL {failure}", file=sys.stderr)
     return 1 if failures else 0

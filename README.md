@@ -171,8 +171,10 @@ Job 2 or Job 3) and Job 4's `NON_ONE_TAB`, `NON_THREE_WORDS`, `NON_VALID_PROB` (
 malformed Job 3 output row). Several of them increment at most once per task (Job 3: once
 per map task), so a broken full run fails fast instead of doing one counter update per
 record; treat them as a signal, only `> 0` is meaningful. `ZERO_DENOMINATOR_PARAMS`
-counts parameter rows with `N0 + N1 == 0` and `ZERO_DENOMINATOR_TRIGRAMS` counts the
-trigrams skipped by the 0/0 rule (per trigram) — both are expected, not errors.
+increments once per mapper task when the parameter table contains a row with
+`N0 + N1 == 0` (a diagnostic signal, not a per-row count), while
+`ZERO_DENOMINATOR_TRIGRAMS` counts the trigrams skipped by the 0/0 rule (per trigram) —
+both are expected, not errors.
 
 Job 2 emits keys `r0` and `r1` per trigram, plus a zero marker at `r0+r1` only when both
 halves are positive (a one-sided trigram already has that row). The `r in {1,2,3}` keys
@@ -260,13 +262,18 @@ the scan; that is why `--small` uses real slices. Do not combine `--small` with
 A real run **rebuilds the jar and classpath first** (so the launcher and the cluster jar can
 never diverge), submits with `EMRDriver`, waits for the `pipeline` step, then downloads
 `job1_counts/`, `job2_params/`, `job3_probs/`, `final/`, and the step logs to
-`<out-root>/<run>/`. It also writes:
+`<out-root>/<run>/`. A failed download, an empty `job1_counts/`/`job3_probs/`/`final/`, or
+a download with fewer `final/part-*` files than S3 lists is fatal (the wrapper exits
+non-zero instead of analyzing a partial result); it also waits for `syslog.gz`, which
+carries the Hadoop counters. It also writes:
 
 - `counters.txt` / `counters-all.tsv` — Hadoop counters for Jobs 1–4 (the 4-way
   `MAP_OUTPUT_RECORDS` / `MAP_OUTPUT_BYTES` / `REDUCE_INPUT_GROUPS` statistics)
 - `verification.txt` — sort order, per-prefix sums, final-vs-joint check (the job3_probs
   scan; `scripts/analyze-run.py --skip-joint-check` skips that scan on full-scale runs,
-  where the extra pass over `job3_probs/` is too expensive)
+  where the extra pass over `job3_probs/` is too expensive). Unless skipped, a missing or
+  empty `job3_probs/`, a non-finite probability, or a final-vs-joint error above
+  `1e-12` fails the analyzer (non-zero exit), like a sort or sum violation does.
 - `sample/sample-prefixes.tsv`, `sample/sample-rows.tsv` — 100 random prefixes with at
   least 5 distinct `w3`, plus all their rows (conditional, joint, `r0`, `r1`)
 - `sample/max-prefix.txt` — the sampled prefix with the most distinct third words

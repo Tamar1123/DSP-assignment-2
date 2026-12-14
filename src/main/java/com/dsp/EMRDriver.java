@@ -59,6 +59,30 @@ public final class EMRDriver {
             + "[--job-flow-role=ROLE] [--az=AZ] [--ec2-key=NAME] [--instance-count=N] "
             + "[--instance-type=TYPE] [--ebs-gb=N] [--bucket=NAME] [--reducers=N] [--dry-run]";
 
+    // Sentinel for "--reducers was not given": an explicit --reducers=0 keeps 0 (no
+    // -Dreducers, i.e. the Hadoop default), which differs from the instance-count default.
+    static final int REDUCERS_UNSET = -1;
+
+    /** Parsed command line; the defaults are the documented behaviour. */
+    static final class Options {
+        boolean dryRun;
+        int percent = 100;
+        String input = CORPUS;
+        String release = "emr-5.36.0";
+        String serviceRole = "EMR_DefaultRole";
+        String jobFlowRole = "EMR_EC2_DefaultRole";
+        String az;
+        String ec2Key = DEFAULT_EC2_KEY;
+        int ebsGb = DEFAULT_EBS_GB;
+        // Default to a real cluster: 1 master + 8 core = 8 worker machines.
+        // EMR's instance-count includes the master. Override with --instance-count /
+        // --instance-type; the scripts do not set these, so these defaults apply.
+        int instanceCount = 9;
+        String instanceType = "m4.large";
+        String bucketOverride;
+        int reducers = REDUCERS_UNSET;
+    }
+
     public static void main(String[] args) {
         if (args.length < 2) {
             System.err.println(USAGE);
@@ -68,78 +92,23 @@ public final class EMRDriver {
         String combiner = args[1];
         List<String> flags = Arrays.asList(args).subList(2, args.length);
 
-        boolean dryRun = flags.contains("--dry-run");
-        int percent = 100;
-        String input = CORPUS;
-        String release = "emr-5.36.0";
-        String serviceRole = "EMR_DefaultRole";
-        String jobFlowRole = "EMR_EC2_DefaultRole";
-        String az = null;
-        String ec2Key = DEFAULT_EC2_KEY;
-        int ebsGb = DEFAULT_EBS_GB;
-        // Default to a real cluster: 1 master + 8 core = 8 worker machines.
-        // EMR's instance-count includes the master. Override with --instance-count /
-        // --instance-type; the scripts do not set these, so these defaults apply.
-        int instanceCount = 9;
-        String instanceType = "m4.large";
-        String bucketOverride = null;
-        int reducersFlag = 0;
-
-        for (String flag : flags) {
-            if (flag.startsWith("--percent=")) {
-                percent = Integer.parseInt(flag.substring("--percent=".length()));
-            } else if (flag.startsWith("--input=")) {
-                input = flag.substring("--input=".length());
-            } else if (flag.startsWith("--release=")) {
-                release = flag.substring("--release=".length());
-            } else if (flag.startsWith("--service-role=")) {
-                serviceRole = flag.substring("--service-role=".length());
-            } else if (flag.startsWith("--job-flow-role=")) {
-                jobFlowRole = flag.substring("--job-flow-role=".length());
-            } else if (flag.startsWith("--az=")) {
-                az = flag.substring("--az=".length());
-            } else if (flag.startsWith("--instance-count=")) {
-                instanceCount = Integer.parseInt(flag.substring("--instance-count=".length()));
-            } else if (flag.startsWith("--instance-type=")) {
-                instanceType = flag.substring("--instance-type=".length());
-            } else if (flag.startsWith("--ec2-key=")) {
-                ec2Key = flag.substring("--ec2-key=".length());
-                if (ec2Key.isEmpty()) {
-                    System.err.println("--ec2-key must not be empty");
-                    System.exit(2);
-                }
-            } else if (flag.startsWith("--ebs-gb=")) {
-                ebsGb = Integer.parseInt(flag.substring("--ebs-gb=".length()));
-                try {
-                    validateEbsGb(ebsGb);
-                } catch (IllegalArgumentException e) {
-                    System.err.println(e.getMessage());
-                    System.exit(2);
-                }
-            } else if (flag.startsWith("--bucket=")) {
-                bucketOverride = flag.substring("--bucket=".length());
-            } else if (flag.startsWith("--reducers=")) {
-                reducersFlag = Integer.parseInt(flag.substring("--reducers=".length()));
-                if (reducersFlag < 0) {
-                    System.err.println("--reducers must be >= 0");
-                    System.exit(2);
-                }
-            } else if (!flag.equals("--dry-run")) {
-                System.err.println("Unknown flag: " + flag);
-                System.err.println(USAGE);
-                System.exit(2);
-            }
+        Options options = new Options();
+        int parseStatus = parseFlags(flags, options);
+        if (parseStatus != 0) {
+            System.exit(parseStatus);
         }
 
-        String bucket = dryRun ? "dsp-assignment-2-000000000000"
-                : (bucketOverride != null ? bucketOverride : bucketName());
-        String run = impl + "-combiner-" + combiner + "-" + percent + "pct-" + System.currentTimeMillis();
-        int reducers = reducersFlag > 0 ? reducersFlag : defaultReducers(instanceCount);
-        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent,
-                input, release, serviceRole, jobFlowRole, az, ec2Key, instanceCount, instanceType,
-                ebsGb, reducers);
+        String bucket = options.dryRun ? "dsp-assignment-2-000000000000"
+                : (options.bucketOverride != null ? options.bucketOverride : bucketName());
+        String run = impl + "-combiner-" + combiner + "-" + options.percent + "pct-"
+                + System.currentTimeMillis();
+        int reducers = resolveReducers(options.reducers, options.instanceCount);
+        RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, options.percent,
+                options.input, options.release, options.serviceRole, options.jobFlowRole,
+                options.az, options.ec2Key, options.instanceCount, options.instanceType,
+                options.ebsGb, reducers);
 
-        if (dryRun) {
+        if (options.dryRun) {
             System.out.println(request);
             return;
         }
@@ -150,8 +119,101 @@ public final class EMRDriver {
                 .build();
         String clusterId = emr.runJobFlow(request).getJobFlowId();
         System.out.println("Job flow id: " + clusterId);
-        System.out.println("Input: " + input);
+        System.out.println("Input: " + options.input);
         System.out.println("Output: s3://" + bucket + "/runs/" + run + "/final/");
+    }
+
+    /**
+     * Parses the flags into {@code options}. Returns 0 on success and 2 after printing the
+     * error and USAGE, so main can {@code System.exit} with a usage status instead of
+     * letting a NumberFormatException escape with exit 1.
+     */
+    static int parseFlags(List<String> flags, Options options) {
+        for (String flag : flags) {
+            if (flag.equals("--dry-run")) {
+                options.dryRun = true;
+                continue;
+            }
+            int eq = flag.indexOf('=');
+            if (eq < 0) {
+                System.err.println("Unknown flag: " + flag);
+                System.err.println(USAGE);
+                return 2;
+            }
+            String name = flag.substring(0, eq);
+            String value = flag.substring(eq + 1);
+            try {
+                switch (name) {
+                    case "--percent":
+                        options.percent = Integer.parseInt(value);
+                        break;
+                    case "--input":
+                        options.input = value;
+                        break;
+                    case "--release":
+                        options.release = value;
+                        break;
+                    case "--service-role":
+                        options.serviceRole = value;
+                        break;
+                    case "--job-flow-role":
+                        options.jobFlowRole = value;
+                        break;
+                    case "--az":
+                        options.az = value;
+                        break;
+                    case "--instance-count":
+                        options.instanceCount = Integer.parseInt(value);
+                        break;
+                    case "--instance-type":
+                        options.instanceType = value;
+                        break;
+                    case "--ec2-key":
+                        if (value.isEmpty()) {
+                            System.err.println("--ec2-key must not be empty");
+                            System.err.println(USAGE);
+                            return 2;
+                        }
+                        options.ec2Key = value;
+                        break;
+                    case "--ebs-gb":
+                        options.ebsGb = Integer.parseInt(value);
+                        break;
+                    case "--bucket":
+                        options.bucketOverride = value;
+                        break;
+                    case "--reducers":
+                        options.reducers = Integer.parseInt(value);
+                        if (options.reducers < 0) {
+                            System.err.println("--reducers must be >= 0, got " + options.reducers);
+                            System.err.println(USAGE);
+                            return 2;
+                        }
+                        break;
+                    default:
+                        System.err.println("Unknown flag: " + flag);
+                        System.err.println(USAGE);
+                        return 2;
+                }
+            } catch (NumberFormatException e) {
+                System.err.println("invalid value for " + name + ": '" + value + "'");
+                System.err.println(USAGE);
+                return 2;
+            }
+        }
+        try {
+            validateEbsGb(options.ebsGb);
+        } catch (IllegalArgumentException e) {
+            System.err.println(e.getMessage());
+            System.err.println(USAGE);
+            return 2;
+        }
+        return 0;
+    }
+
+    /** Explicit --reducers=N (N >= 0) wins; otherwise derive it from the cluster size. */
+    static int resolveReducers(int reducersFlag, int instanceCount) {
+        return reducersFlag == REDUCERS_UNSET ? defaultReducers(instanceCount) : reducersFlag;
     }
 
     static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
@@ -226,7 +288,8 @@ public final class EMRDriver {
     }
 
     // Auto reducer count: 2 x worker machines (the EMR instance count includes the master).
-    // 0 means no override, so Pipeline keeps the Hadoop default.
+    // 0 (explicit --reducers=0 or no workers) means no override, so Pipeline keeps the
+    // Hadoop default.
     static int defaultReducers(int instanceCount) {
         int workers = instanceCount - 1;
         return workers > 0 ? 2 * workers : 0;

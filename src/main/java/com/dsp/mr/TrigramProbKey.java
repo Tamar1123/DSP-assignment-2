@@ -37,16 +37,37 @@ public class TrigramProbKey implements WritableComparable<TrigramProbKey> {
 
     @Override
     public int compareTo(TrigramProbKey other) {
-        int cmp = this.w1.compareTo(other.w1);
+        int cmp = compareCodepoints(this.w1, other.w1);
         if (cmp != 0) return cmp;
 
-        cmp = this.w2.compareTo(other.w2);
+        cmp = compareCodepoints(this.w2, other.w2);
         if (cmp != 0) return cmp;
 
         cmp = Double.compare(other.probability, this.probability);
         if (cmp != 0) return cmp;
 
-        return this.w3.compareTo(other.w3);
+        return compareCodepoints(this.w3, other.w3);
+    }
+
+    /**
+     * Compares by Unicode code point, i.e. UTF-8 (Hadoop {@link org.apache.hadoop.io.Text})
+     * order and Python string order. {@link String#compareTo} compares UTF-16 code units,
+     * which orders supplementary characters (surrogate pairs) below U+E000..U+FFFF; the two
+     * orders agree for BMP-only strings, so this only matters for astral characters.
+     */
+    static int compareCodepoints(String a, String b) {
+        int i = 0;
+        int j = 0;
+        while (i < a.length() && j < b.length()) {
+            int ca = a.codePointAt(i);
+            int cb = b.codePointAt(j);
+            if (ca != cb) {
+                return Integer.compare(ca, cb);
+            }
+            i += Character.charCount(ca);
+            j += Character.charCount(cb);
+        }
+        return Integer.compare(a.length() - i, b.length() - j);
     }
 
 	public String getW1() {

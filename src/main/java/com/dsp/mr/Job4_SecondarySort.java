@@ -102,6 +102,11 @@ public class Job4_SecondarySort {
                     context.getCounter(Counters.NON_VALID_PROB).increment(1);
                     return;
                 }
+                // NaN/Infinity parse successfully but cannot be normalized or summed.
+                if (!Double.isFinite(prob) || prob < 0) {
+                    context.getCounter(Counters.NON_VALID_PROB).increment(1);
+                    return;
+                }
                 context.write(
                     new Text(words[0] + " " + words[1]),
                     new Text(words[2] + "\t" + prob)
@@ -131,7 +136,8 @@ public class Job4_SecondarySort {
             Collections.sort(list, (a, b) -> {
                 int cmp = Double.compare(b.prob, a.prob);
                 if (cmp != 0) return cmp;
-                return a.w3.compareTo(b.w3);
+                // Code-point order, matching the pairs key and the Python analyzer.
+                return TrigramProbKey.compareCodepoints(a.w3, b.w3);
             });
             double total = 0;
             for (Candidate c : list) {
@@ -173,6 +179,11 @@ public class Job4_SecondarySort {
                     prob = Double.parseDouble(parts[1].trim());
                 }  
                 catch (NumberFormatException e){
+                    context.getCounter(Counters.NON_VALID_PROB).increment(1);
+                    return;
+                }
+                // NaN/Infinity parse successfully but cannot be normalized or summed.
+                if (!Double.isFinite(prob) || prob < 0) {
                     context.getCounter(Counters.NON_VALID_PROB).increment(1);
                     return;
                 }

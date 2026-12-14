@@ -12,9 +12,9 @@ public class PrefixGroupingComparator extends WritableComparator {
     public int compare(WritableComparable a, WritableComparable b) {
         TrigramProbKey k1 = (TrigramProbKey) a;
         TrigramProbKey k2 = (TrigramProbKey) b;
-        int cmp = k1.getW1().compareTo(k2.getW1());
+        int cmp = TrigramProbKey.compareCodepoints(k1.getW1(), k2.getW1());
         if (cmp != 0) return cmp;
-        return k1.getW2().compareTo(k2.getW2());
+        return TrigramProbKey.compareCodepoints(k1.getW2(), k2.getW2());
     }
 
 }
