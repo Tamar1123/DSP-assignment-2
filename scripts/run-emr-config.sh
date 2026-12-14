@@ -9,7 +9,8 @@
 #
 # A run submits the Pipeline job with EMRDriver, waits for the step, downloads the
 # four job outputs plus the step logs, extracts the Hadoop counters, verifies the
-# final knowledge base, and samples 100 qualifying prefixes.
+# final knowledge base, and samples 100 qualifying prefixes. The jar is rebuilt before
+# every real (non --dry-run) run.
 #
 # --small is a true load reduction: it reads only ~5% of the corpus bytes, taken
 # as several block-aligned slices from spread offsets. --percent (sample.percent)
@@ -65,8 +66,10 @@ EMR:
   --timeout-min=N         step wait limit (default: 300, full-run budget)
 
 Other:
-  --build                 force a Maven rebuild before launching
+  --build                 compatibility alias; real runs always rebuild the jar
   --dry-run               print the slice plan and RunJobFlowRequest; no AWS calls
+
+The jar is rebuilt before every real run.
   -h, --help              this help
 EOF
 }
@@ -97,7 +100,6 @@ sample_count=100
 min_rows=5
 timeout_min=300
 dry_run=false
-force_build=false
 bucket_opt=
 input_opt=
 driver_flags=()
@@ -124,7 +126,7 @@ while [ $# -gt 0 ]; do
         --sample-count=*)        sample_count=${1#*=} ;;
         --min-rows=*)            min_rows=${1#*=} ;;
         --timeout-min=*)         timeout_min=${1#*=} ;;
-        --build)                 force_build=true ;;
+        --build)                 ;; # compatibility no-op; real runs always build
         --dry-run)               dry_run=true ;;
         -h|--help)               usage; exit 0 ;;
         *)                       die "unknown flag: $1 (see --help)" ;;
@@ -281,13 +283,15 @@ fi
 
 write_run_meta
 
-need_build=$force_build
-if [ ! -f "$JAR" ] || [ ! -f target/cp.txt ] || [ ! -d target/classes ]; then
-    need_build=true
-fi
-if [ "$need_build" = true ]; then
-    echo "[build] mvn package + classpath"
-    mvn -q -B -DskipTests -Denforcer.skip=true package \
+if [ "$dry_run" = true ]; then
+    if [ ! -d target/classes ] || [ ! -f target/cp.txt ]; then
+        echo "[build] mvn package + classpath (dry-run prerequisites missing)"
+        mvn -q -B -Denforcer.skip=true -DskipTests package \
+            dependency:build-classpath -Dmdep.outputFile=target/cp.txt
+    fi
+else
+    echo "[build] mvn package + classpath (required before every real run)"
+    mvn -q -B -Denforcer.skip=true -DskipTests package \
         dependency:build-classpath -Dmdep.outputFile=target/cp.txt
 fi
 [ -f target/cp.txt ] || die "target/cp.txt missing; run: mvn dependency:build-classpath -Dmdep.outputFile=target/cp.txt"

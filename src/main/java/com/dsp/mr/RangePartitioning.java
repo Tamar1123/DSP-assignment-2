@@ -2,15 +2,26 @@ package com.dsp.mr;
 
 /**
  * Monotone (total-order) partitioning on the first word w1 of a bigram prefix.
- *
- * Partition index = number of split boundaries that are <= w1, so the index is
- * non-decreasing in String order. Concatenating reducer outputs in partition
- * order therefore yields globally sorted "w1 w2" output. Boundaries are spread
- * evenly over 'a'..'z' so typical lowercase words are balanced; any reducer
- * count >= 1 is accepted (boundaries may repeat when n > 26, which only leaves
- * some partitions empty).
+ * The range starts follow String.compareTo order: uppercase A..Z, lowercase a..z,
+ * then every remaining Unicode letter at or above U+0080. Thus counting boundaries
+ * <= w1 is monotone for the full mapper-produced word-initial alphabet.
  */
 final class RangePartitioning {
+
+    private static final char OTHER_START = '\u0080';
+    private static final char[] RANGE_STARTS =
+            ("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz" + OTHER_START).toCharArray();
+
+    // Smoothed, capped approximations of English word-initial frequency (lowercase):
+    // add a small floor and cap the common-letter contribution so character ranges remain
+    // useful at ordinary reducer counts. Uppercase uses the same per-letter profile at 10%
+    // of lowercase mass; all non-ASCII letters share a small residual weight of 2.
+    private static final double[] LOWERCASE_WEIGHTS = {
+        7.0, 3.6, 4.8, 6.3, 3.3, 4.2, 4.0, 7.0, 7.0, 2.15, 2.8, 6.0, 6.4,
+        4.3, 4.7, 6.3, 2.03, 4.8, 7.0, 7.0, 3.5, 3.0, 7.0, 2.03, 3.6, 2.05
+    };
+    private static final double[] CUMULATIVE_WEIGHTS = cumulativeWeights();
+    private static final double TOTAL_WEIGHT = CUMULATIVE_WEIGHTS[CUMULATIVE_WEIGHTS.length - 1];
 
     private RangePartitioning() {}
 
@@ -19,10 +30,34 @@ final class RangePartitioning {
         int n = Math.max(1, numPartitions);
         String[] bounds = new String[n - 1];
         for (int i = 1; i < n; i++) {
-            int letter = (i * 26) / n;          // 0..25, non-decreasing in i
-            bounds[i - 1] = String.valueOf((char) ('a' + letter));
+            double target = TOTAL_WEIGHT * i / n;
+            int rangeIndex = 0;
+            while (rangeIndex < CUMULATIVE_WEIGHTS.length - 1
+                    && CUMULATIVE_WEIGHTS[rangeIndex] < target) {
+                rangeIndex++;
+            }
+            // A boundary starts the next character range; several quantiles may land
+            // within one weighted range, so repeated boundaries (and empty partitions) are OK.
+            int boundaryIndex = Math.min(rangeIndex + 1, RANGE_STARTS.length - 1);
+            bounds[i - 1] = String.valueOf(RANGE_STARTS[boundaryIndex]);
         }
         return bounds;
+    }
+
+    private static double[] cumulativeWeights() {
+        double[] cumulative = new double[RANGE_STARTS.length];
+        double total = 0.0;
+        for (int i = 0; i < 26; i++) {
+            total += LOWERCASE_WEIGHTS[i] * 0.1;
+            cumulative[i] = total;
+        }
+        for (int i = 0; i < 26; i++) {
+            total += LOWERCASE_WEIGHTS[i];
+            cumulative[26 + i] = total;
+        }
+        total += 2.0;
+        cumulative[52] = total;
+        return cumulative;
     }
 
     /** Index in [0, bounds.length] of the first boundary greater than w1 (binary search). */

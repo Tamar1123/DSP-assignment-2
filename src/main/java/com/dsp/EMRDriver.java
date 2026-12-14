@@ -36,19 +36,19 @@ public final class EMRDriver {
     static final int MIN_EBS_GB = 32;
     static final String DEFAULT_EC2_KEY = "vockey";
 
-    // Step tuning for m4.large (8 GiB RAM, 2 vCPU) on 8 core nodes. Snappy-compressed map
-    // output shrinks the shuffle; a 256 MB sort buffer cuts map-side spills; two reduce
-    // containers per node (3 GiB each, 2560 MB heap) with 16 parallel copies keep the
-    // shuffle moving. Map containers are 1 GiB with an 860 MB heap.
+    // Step tuning for m4.large (8 GiB RAM, 2 vCPU) on 8 core nodes. Two map or reduce
+    // containers per node fit within YARN memory; each 1.5 GB map container has a 256 MB
+    // sort buffer, while 100 merge streams handle the many shuffle segments.
     static final List<String> TUNING_ARGS = Collections.unmodifiableList(Arrays.asList(
             "-Dmapreduce.map.output.compress=true",
             "-Dmapreduce.map.output.compress.codec=org.apache.hadoop.io.compress.SnappyCodec",
             "-Dmapreduce.task.io.sort.mb=256",
+            "-Dmapreduce.task.io.sort.factor=100",
             "-Dmapreduce.reduce.shuffle.parallelcopies=16",
-            "-Dmapreduce.reduce.memory.mb=3072",
-            "-Dmapreduce.reduce.java.opts=-Xmx2560m",
-            "-Dmapreduce.map.memory.mb=1024",
-            "-Dmapreduce.map.java.opts=-Xmx860m"));
+            "-Dmapreduce.reduce.memory.mb=2560",
+            "-Dmapreduce.reduce.java.opts=-Xmx2048m",
+            "-Dmapreduce.map.memory.mb=1536",
+            "-Dmapreduce.map.java.opts=-Xmx1024m"));
 
     private static final String USAGE = "usage: EMRDriver <pairs|stripes> <true|false> "
             + "[--percent=N] [--input=URI] [--release=LABEL] [--service-role=ROLE] "

@@ -13,7 +13,8 @@ import org.junit.jupiter.api.Test;
 class RangePartitionerTest {
 
     private static final String[] WORDS = {
-        "a", "ab", "apple", "banana", "big", "cat", "dog", "zebra", "zz", "Apple", "1st", "~x"
+        "a", "ab", "apple", "banana", "big", "cat", "dog", "zebra", "zz", "Apple", "Zebra",
+        "éclair", "Жук", "1st", "~x"
     };
 
     private static List<String> sampleWords() {
@@ -45,6 +46,60 @@ class RangePartitionerTest {
                 prev = p;
             }
         }
+    }
+
+    @Test
+    void boundariesAreSortedSingleCharactersAndHaveNMinusOneEntries() {
+        for (int n : new int[] {1, 2, 16, 40}) {
+            String[] bounds = RangePartitioning.boundaries(n);
+            assertEquals(Math.max(0, n - 1), bounds.length);
+            for (int i = 0; i < bounds.length; i++) {
+                assertEquals(1, bounds[i].length(), "boundary must be one UTF-16 code unit");
+                if (i > 0) {
+                    assertTrue(bounds[i - 1].compareTo(bounds[i]) <= 0,
+                            "boundaries must be non-decreasing");
+                }
+            }
+        }
+    }
+
+    @Test
+    void singlePartitionHasNoBoundariesAndGetsEveryWord() {
+        String[] bounds = RangePartitioning.boundaries(1);
+        assertEquals(0, bounds.length);
+        for (String word : new String[] {"Zebra", "apple", "éclair", "Жук"}) {
+            assertEquals(0, RangePartitioning.partitionOf(word, bounds));
+        }
+    }
+
+    @Test
+    void sixteenPartitionsAreRoughlyBalancedByTheWeightModel() {
+        // Independent word-initial model: smoothed/capped English estimates; uppercase is
+        // 10% of lowercase frequency, and non-ASCII letters have a small residual share.
+        double[] lowercase = {
+            7.0, 3.6, 4.8, 6.3, 3.3, 4.2, 4.0, 7.0, 7.0, 2.15, 2.8, 6.0, 6.4,
+            4.3, 4.7, 6.3, 2.03, 4.8, 7.0, 7.0, 3.5, 3.0, 7.0, 2.03, 3.6, 2.05
+        };
+        String[] bounds = RangePartitioning.boundaries(16);
+        double[] shares = new double[16];
+        for (int i = 0; i < lowercase.length; i++) {
+            char lower = (char) ('a' + i);
+            char upper = (char) ('A' + i);
+            shares[RangePartitioning.partitionOf(String.valueOf(upper), bounds)] += lowercase[i] * 0.1;
+            shares[RangePartitioning.partitionOf(String.valueOf(lower), bounds)] += lowercase[i];
+        }
+        shares[RangePartitioning.partitionOf("\u0080", bounds)] += 2.0;
+
+        double smallest = Double.POSITIVE_INFINITY;
+        double largest = 0.0;
+        for (double share : shares) {
+            assertTrue(share > 0.0, "all 16 partitions should have a nonzero modeled share");
+            smallest = Math.min(smallest, share);
+            largest = Math.max(largest, share);
+        }
+        assertTrue(largest <= 2.0 * smallest,
+                "largest modeled share should be at most about 2x the smallest: "
+                        + Arrays.toString(shares));
     }
 
     @Test

@@ -31,9 +31,18 @@ class EMRDriverClusterTest {
         for (String expected : EMRDriver.TUNING_ARGS) {
             assertTrue(args.contains(expected), "missing step arg: " + expected);
         }
-        assertTrue(EMRDriver.TUNING_ARGS.contains("-Dmapreduce.map.output.compress.codec=org.apache.hadoop.io.compress.SnappyCodec"));
-        assertTrue(EMRDriver.TUNING_ARGS.contains("-Dmapreduce.reduce.java.opts=-Xmx2560m"));
-        assertTrue(EMRDriver.TUNING_ARGS.contains("-Dmapreduce.map.java.opts=-Xmx860m"));
+        for (String expected : new String[] {
+                "-Dmapreduce.map.output.compress=true",
+                "-Dmapreduce.map.output.compress.codec=org.apache.hadoop.io.compress.SnappyCodec",
+                "-Dmapreduce.task.io.sort.mb=256",
+                "-Dmapreduce.task.io.sort.factor=100",
+                "-Dmapreduce.reduce.shuffle.parallelcopies=16",
+                "-Dmapreduce.reduce.memory.mb=2560",
+                "-Dmapreduce.reduce.java.opts=-Xmx2048m",
+                "-Dmapreduce.map.memory.mb=1536",
+                "-Dmapreduce.map.java.opts=-Xmx1024m"}) {
+            assertTrue(EMRDriver.TUNING_ARGS.contains(expected), "missing tuning arg: " + expected);
+        }
     }
 
     @Test
