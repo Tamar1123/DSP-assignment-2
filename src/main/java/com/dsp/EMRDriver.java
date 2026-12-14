@@ -203,6 +203,14 @@ public final class EMRDriver {
         }
         try {
             validateEbsGb(options.ebsGb);
+            if (options.percent < 1 || options.percent > 100) {
+                throw new IllegalArgumentException(
+                        "--percent must be in 1..100, got " + options.percent);
+            }
+            if (options.instanceCount < 1) {
+                throw new IllegalArgumentException(
+                        "--instance-count must be >= 1, got " + options.instanceCount);
+            }
         } catch (IllegalArgumentException e) {
             System.err.println(e.getMessage());
             System.err.println(USAGE);
