@@ -71,9 +71,11 @@ wait; follow it with `aws emr describe-cluster`, `aws emr list-steps`, or
 `aws emr wait step-complete --cluster-id <id> --step-id <id>`.
 
 Defaults: `us-east-1`, release `emr-5.36.0`, instance groups `Master` (1 x `m4.large`) and
-`Core` (8 x `m4.large`, each with a 100 GiB gp2 EBS volume), key pair `vockey`, service
+`Core` (7 x `m4.large`, each with a 100 GiB gp2 EBS volume), key pair `vockey`, service
 role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus. Each step
 runs with snappy-compressed map output and per-node memory/sort settings (`EMRDriver.TUNING_ARGS`).
+The lab caps concurrent EC2 instances at 8, so the default cluster is 8 instances total
+(1 master + 7 core); a 9th instance is terminated by the lab control plane.
 
 | Flag | Meaning |
 |---|---|
@@ -83,7 +85,7 @@ runs with snappy-compressed map output and per-node memory/sort settings (`EMRDr
 | `--service-role=ROLE`, `--job-flow-role=ROLE` | IAM roles; use `LabRole` if the EMR defaults are absent |
 | `--az=AZ` | Pin an availability zone (default: let EMR choose) |
 | `--ec2-key=NAME` | EC2 key pair for SSH (default `vockey`) |
-| `--instance-count=N`, `--instance-type=T` | Cluster shape (default 9 x `m4.large` = 1 master + 8 core; `instance-count` includes the master) |
+| `--instance-count=N`, `--instance-type=T` | Cluster shape (default 8 x `m4.large` = 1 master + 7 core; `instance-count` includes the master) |
 | `--ebs-gb=N` | gp2 volume size per core node, `>= 32` (default `100`) |
 | `--bucket=NAME` | Output bucket (default `dsp-assignment-2-<account-id>`) |
 | `--reducers=N` | `-Dreducers=N` for the step (default `2 x core nodes`; `0` keeps the Hadoop default) |

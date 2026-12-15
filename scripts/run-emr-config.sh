@@ -59,7 +59,8 @@ Output / analysis:
 EMR:
   --bucket=NAME           S3 bucket override
   --release=LABEL         EMR release (default: emr-5.36.0)
-  --instance-count=N      cluster size incl. master (default: 9 = 1 master + 8 core)
+  --instance-count=N      cluster size incl. master (default: 8 = 1 master + 7 core;
+                          the lab caps concurrent EC2 instances at 8)
   --instance-type=TYPE    instance type (default: m4.large)
   --az=AZ                 availability zone
   --ec2-key=NAME          EC2 key pair

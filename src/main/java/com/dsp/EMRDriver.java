@@ -38,7 +38,7 @@ public final class EMRDriver {
 
     // Step tuning for m4.large core nodes. Per node (<= ~6 GiB YARN memory) that is either
     // 4 map containers (1.5 GiB each) or 2 reduce containers (2.5 GiB each). The MR
-    // ApplicationMaster also takes a container, so 16 reduce tasks rarely run in one wave.
+    // ApplicationMaster also takes a container, so 14 reduce tasks rarely run in one wave.
     // Slowstart 0.8 starts reducers only after 80% of maps finish, so they do not compete
     // with maps for container slots. Each map has a 256 MB sort buffer; 100 merge streams
     // handle the many shuffle segments.
@@ -70,10 +70,13 @@ public final class EMRDriver {
         String az;
         String ec2Key = DEFAULT_EC2_KEY;
         int ebsGb = DEFAULT_EBS_GB;
-        // Default to a real cluster: 1 master + 8 core = 8 worker machines.
+        // Default to a real cluster: 1 master + 7 core = 8 instances total.
+        // The lab enforces a hard cap of 8 concurrent EC2 instances; a 9th instance
+        // (normally the last-launched master) is terminated by the lab control plane and
+        // EMR fails with "The master node was terminated by user". Never exceed 8.
         // EMR's instance-count includes the master. Override with --instance-count /
         // --instance-type; the scripts do not set these, so these defaults apply.
-        int instanceCount = 9;
+        int instanceCount = 8;
         String instanceType = "m4.large";
         String bucketOverride;
         Integer reducers; // null: 2 per worker
