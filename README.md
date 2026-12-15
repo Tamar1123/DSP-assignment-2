@@ -110,7 +110,7 @@ Configuration keys (`-Dkey=value`):
 | `use.combiner` | `true` | Toggles the local combiner aggregation in Jobs 1–2 |
 | `sample.percent` | `100` | Keeps a fixed share of trigrams, selected by hash of the trigram text (for scaled-down runs) |
 | `reducers` | unset | Reduce task count of Jobs 1-4 (`0`/unset keeps the Hadoop default; negative is rejected). Stripes Job 2 defaults `job2.buckets` to this value |
-| `job2.buckets` | `1` | **Stripes-only** Job 2 shuffle bucket count: the shuffle key is `bucket = key mod buckets`, where key is `r0`, `r1` or `r0+r1`. Independent of the reducer count (the default hash partitioner still applies); validated `>= 1`. Set it roughly to the reducer count for balanced reducers |
+| `job2.buckets` | `reducers`, else `1` | **Stripes-only** Job 2 shuffle bucket count: the shuffle key is `bucket = key mod buckets`, where key is `r0`, `r1` or `r0+r1`. Defaults to the `reducers` value when that is set (an explicit `-Djob2.buckets` wins), otherwise `1`; validated `>= 1` |
 | `input.format` | `sequence` | `sequence` for the S3 LZO SequenceFiles, `text` for plain-text local samples |
 | `params.path` | unset | Path to a precomputed Job 2 parameter table; when set, Job 2 is skipped and the table is read from this path |
 
