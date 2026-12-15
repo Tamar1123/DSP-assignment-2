@@ -3,7 +3,7 @@
 Distributed trigram probabilities over the Google Books English 3-gram corpus using
 Jelinek–Mercer deleted estimation on AWS EMR (Hadoop 2.6.0 MapReduce).
 
-- **Team:** `<name> (<id>, <username>)`, `<name> (<id>, <username>)` — fill in before submission
+- **Team:** `<name> (<id>, <username>)`, `Nir Bergman 322974635` — fill in before submission
 - **Specs:** `assignment-2.md` (original brief), `ASSIGNMENT_SPEC_ADDENDUM.md` (single source of truth; the former v2 addendum is folded in and removed)
 
 ## Environment
@@ -331,4 +331,4 @@ ranking. `sample/max-prefix.txt` has the sampled prefix with the most distinct n
 - [ ] README with names, IDs, usernames, run instructions, memory assumptions
 
 Output knowledge base (fill in before submission):
-`s3://<bucket>/runs/<run>/final/`.
+`s3://dsp-assignment-2-262171960391/runs/pairs-combiner-true-100pct-1797341975108/final/`.
