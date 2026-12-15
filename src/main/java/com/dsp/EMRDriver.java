@@ -47,10 +47,13 @@ public final class EMRDriver {
         String serviceRole = "EMR_DefaultRole";
         String jobFlowRole = "EMR_EC2_DefaultRole";
         String az = null;
-        // Default to a real cluster: 1 master + 8 core = 8 worker machines.
+        // Default to a real cluster: 1 master + 7 core = 8 instances total.
+        // The lab enforces a hard cap of 8 concurrent EC2 instances; a 9th instance
+        // (normally the last-launched master) is terminated by the lab control plane and
+        // EMR fails with "The master node was terminated by user". Never exceed 8.
         // EMR's instance-count includes the master. Override with --instance-count /
         // --instance-type; the scripts do not set these, so these defaults apply.
-        int instanceCount = 9;
+        int instanceCount = 8;
         String instanceType = "m4.large";
         String bucketOverride = null;
 
