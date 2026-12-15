@@ -117,10 +117,12 @@ public class Pipeline extends Configured implements Tool {
         }
     }
 
-    // A negative value is rejected by Job.setNumReduceTasks.
     static Job withReducers(Job job) {
         int reducers = job.getConfiguration().getInt(REDUCERS_KEY, 0);
-        if (reducers != 0) {
+        if (reducers < 0) {
+            throw new IllegalArgumentException(REDUCERS_KEY + " must be >= 0, got " + reducers);
+        }
+        if (reducers > 0) {
             job.setNumReduceTasks(reducers);
         }
         return job;
