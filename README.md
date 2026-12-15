@@ -260,6 +260,7 @@ All flags are optional. The useful ones:
 | `--build` | Compatibility no-op: a real run always rebuilds the jar and classpath |
 | `--dry-run` | Print the slice plan and `RunJobFlowRequest`; no AWS calls, no download |
 | `--timeout-min=N` | Step wait limit (default 300, enough for the full run) |
+| `--skip-joint-check` | Skip the `job3_probs` scan in the analyzer (recommended on the full corpus) |
 
 `--small` is the load flag. It builds `N` block-aligned slices from spread offsets of the
 122.3 GB corpus (5% ≈ 5,830 MiB, e.g. 10 × 583 MiB), uploads them under

@@ -54,6 +54,7 @@ Output / analysis:
   --seed=N                seed for the random 100-prefix sample (default: random)
   --sample-count=N        prefixes to sample (default: 100)
   --min-rows=N            minimum distinct w3 for a prefix (default: 5)
+  --skip-joint-check      skip the job3_probs scan (recommended for the full corpus)
 
 EMR:
   --bucket=NAME           S3 bucket override
@@ -101,6 +102,7 @@ label=
 seed=
 sample_count=100
 min_rows=5
+skip_joint_check=false
 timeout_min=300
 dry_run=false
 bucket_opt=
@@ -131,6 +133,7 @@ while [ $# -gt 0 ]; do
         --seed=*)                seed=${1#*=} ;;
         --sample-count=*)        sample_count=${1#*=} ;;
         --min-rows=*)            min_rows=${1#*=} ;;
+        --skip-joint-check)      skip_joint_check=true ;;
         --timeout-min=*)         timeout_min=${1#*=} ;;
         --build)                 ;; # compatibility no-op; real runs always build
         --dry-run)               dry_run=true ;;
@@ -509,6 +512,9 @@ echo "[analyze]"
 analyze_args=(--dir "$out" --sample-count "$sample_count" --min-rows "$min_rows")
 if [ -n "$seed" ]; then
     analyze_args+=(--seed "$seed")
+fi
+if [ "$skip_joint_check" = true ]; then
+    analyze_args+=(--skip-joint-check)
 fi
 set +e
 python3 "$SCRIPT_DIR/analyze-run.py" "${analyze_args[@]}"
