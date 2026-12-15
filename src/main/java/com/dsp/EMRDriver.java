@@ -28,7 +28,7 @@ public final class EMRDriver {
     private static final String USAGE = "usage: EMRDriver <pairs|stripes> <true|false> "
             + "[--percent=N] [--input=URI] [--release=LABEL] [--service-role=ROLE] "
             + "[--job-flow-role=ROLE] [--az=AZ] [--instance-count=N] [--instance-type=TYPE] "
-            + "[--bucket=NAME] [--read-test] [--dry-run]";
+            + "[--reducers=N] [--bucket=NAME] [--read-test] [--dry-run]";
 
     public static void main(String[] args) {
         if (args.length < 2) {
@@ -53,6 +53,7 @@ public final class EMRDriver {
         int instanceCount = 9;
         String instanceType = "m4.large";
         String bucketOverride = null;
+        Integer reducersFlag = null;
 
         for (String flag : flags) {
             if (flag.startsWith("--percent=")) {
@@ -71,6 +72,8 @@ public final class EMRDriver {
                 instanceCount = Integer.parseInt(flag.substring("--instance-count=".length()));
             } else if (flag.startsWith("--instance-type=")) {
                 instanceType = flag.substring("--instance-type=".length());
+            } else if (flag.startsWith("--reducers=")) {
+                reducersFlag = Integer.parseInt(flag.substring("--reducers=".length()));
             } else if (flag.startsWith("--bucket=")) {
                 bucketOverride = flag.substring("--bucket=".length());
             } else if (!flag.equals("--dry-run") && !flag.equals("--read-test")) {
@@ -80,11 +83,13 @@ public final class EMRDriver {
             }
         }
 
+        // Default: 2 reducers per worker (the EMR instance count includes the master).
+        int reducers = reducersFlag != null ? reducersFlag : 2 * Math.max(0, instanceCount - 1);
         String bucket = dryRun ? "dsp-assignment-2-000000000000"
                 : (bucketOverride != null ? bucketOverride : bucketName());
         String run = impl + "-combiner-" + combiner + "-" + percent + "pct-" + System.currentTimeMillis();
         RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, percent, readTest,
-                input, release, serviceRole, jobFlowRole, az, instanceCount, instanceType);
+                input, release, serviceRole, jobFlowRole, az, instanceCount, instanceType, reducers);
 
         if (dryRun) {
             System.out.println(request);
@@ -101,16 +106,20 @@ public final class EMRDriver {
         System.out.println("Output: s3://" + bucket + "/runs/" + run + "/final/");
     }
 
-    private static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
+    static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
                                                   int percent, boolean readTest, String input,
                                                   String release, String serviceRole, String jobFlowRole,
-                                                  String az, int instanceCount, String instanceType) {
+                                                  String az, int instanceCount, String instanceType,
+                                                  int reducers) {
         String base = "s3://" + bucket;
 
         List<String> stepArgs = new ArrayList<>();
         stepArgs.add("-Dimpl.style=" + impl);
         stepArgs.add("-Duse.combiner=" + combiner);
         stepArgs.add("-Dsample.percent=" + percent);
+        if (reducers > 0) {
+            stepArgs.add("-Dreducers=" + reducers);
+        }
         if (readTest) {
             stepArgs.add("-Dparams.path=" + base + "/no-table");
         }

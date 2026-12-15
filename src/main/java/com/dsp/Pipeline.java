@@ -22,6 +22,9 @@ import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 
 public class Pipeline extends Configured implements Tool {
 
+    // -Dreducers=N sets the reduce task count of every job; unset (0) keeps the Hadoop default.
+    static final String REDUCERS_KEY = "reducers";
+
     @Override
     public int run(String[] args) throws Exception {
         if (args.length != 3) {
@@ -35,8 +38,10 @@ public class Pipeline extends Configured implements Tool {
         Path params = (ready != null) ? new Path(ready) : new Path(args[1], "job2_params");
         Path probs = new Path(args[1], "job3_probs");
         Path result = new Path(args[1], "final");
-        Job job1 = createJob1(getConf(), new Path(args[0]), counts, args[2]);
-        Job job2 = (ready != null) ? null : createJob2(getConf(), counts, params);
+        // Stripes Job 2 shuffles by bucket = key % job2.buckets: one bucket per reducer by default.
+        defaultBuckets(getConf());
+        Job job1 = withReducers(createJob1(getConf(), new Path(args[0]), counts, args[2]));
+        Job job2 = (ready != null) ? null : withReducers(createJob2(getConf(), counts, params));
         if (!job1.waitForCompletion(true)) {             
             return 1;
         }
@@ -51,8 +56,8 @@ public class Pipeline extends Configured implements Tool {
         if (job2 != null && !job2.waitForCompletion(true)) {
             return 1;
         }
-        Job job3 = Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params, probs, n,
-                Job4_SecondarySort.IMPL_STRIPES.equals(impl));
+        Job job3 = withReducers(Job3_DeletedEstimation.createJob(new Configuration(getConf()), counts, params,
+                probs, n, Job4_SecondarySort.IMPL_STRIPES.equals(impl)));
         if (!job3.waitForCompletion(true)) {
             return 1;
         }
@@ -68,7 +73,7 @@ public class Pipeline extends Configured implements Tool {
             System.err.println("DUPLICATE_PARAMS = " + duplicates + ": duplicate parameter rows for the same r (first value kept)");
             return 1;
         }
-        Job job4 = Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result);
+        Job job4 = withReducers(Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result));
         if (!job4.waitForCompletion(true)) {
             return 1;
         }
@@ -103,6 +108,22 @@ public class Pipeline extends Configured implements Tool {
                 super.map(offset, line, context);
             }
         }
+    }
+
+    static void defaultBuckets(Configuration conf) {
+        int reducers = conf.getInt(REDUCERS_KEY, 0);
+        if (reducers > 0) {
+            conf.setIfUnset("job2.buckets", String.valueOf(reducers));
+        }
+    }
+
+    // A negative value is rejected by Job.setNumReduceTasks.
+    static Job withReducers(Job job) {
+        int reducers = job.getConfiguration().getInt(REDUCERS_KEY, 0);
+        if (reducers != 0) {
+            job.setNumReduceTasks(reducers);
+        }
+        return job;
     }
 
     public static void main(String[] args) throws Exception {
