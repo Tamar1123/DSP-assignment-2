@@ -59,10 +59,6 @@ public final class EMRDriver {
             + "[--job-flow-role=ROLE] [--az=AZ] [--ec2-key=NAME] [--instance-count=N] "
             + "[--instance-type=TYPE] [--ebs-gb=N] [--bucket=NAME] [--reducers=N] [--dry-run]";
 
-    // Sentinel for "--reducers was not given": an explicit --reducers=0 keeps 0 (no
-    // -Dreducers, i.e. the Hadoop default), which differs from the instance-count default.
-    static final int REDUCERS_UNSET = -1;
-
     /** Parsed command line; the defaults are the documented behaviour. */
     static final class Options {
         boolean dryRun;
@@ -80,7 +76,7 @@ public final class EMRDriver {
         int instanceCount = 9;
         String instanceType = "m4.large";
         String bucketOverride;
-        int reducers = REDUCERS_UNSET;
+        Integer reducers; // null: 2 per worker
     }
 
     public static void main(String[] args) {
@@ -102,7 +98,9 @@ public final class EMRDriver {
                 : (options.bucketOverride != null ? options.bucketOverride : bucketName());
         String run = impl + "-combiner-" + combiner + "-" + options.percent + "pct-"
                 + System.currentTimeMillis();
-        int reducers = resolveReducers(options.reducers, options.instanceCount);
+        // Default: 2 reducers per worker (the EMR instance count includes the master).
+        int reducers = options.reducers != null
+                ? options.reducers : 2 * Math.max(0, options.instanceCount - 1);
         RunJobFlowRequest request = buildRequest(bucket, run, impl, combiner, options.percent,
                 options.input, options.release, options.serviceRole, options.jobFlowRole,
                 options.az, options.ec2Key, options.instanceCount, options.instanceType,
@@ -184,11 +182,6 @@ public final class EMRDriver {
                         break;
                     case "--reducers":
                         options.reducers = Integer.parseInt(value);
-                        if (options.reducers < 0) {
-                            System.err.println("--reducers must be >= 0, got " + options.reducers);
-                            System.err.println(USAGE);
-                            return 2;
-                        }
                         break;
                     default:
                         System.err.println("Unknown flag: " + flag);
@@ -217,11 +210,6 @@ public final class EMRDriver {
             return 2;
         }
         return 0;
-    }
-
-    /** Explicit --reducers=N (N >= 0) wins; otherwise derive it from the cluster size. */
-    static int resolveReducers(int reducersFlag, int instanceCount) {
-        return reducersFlag == REDUCERS_UNSET ? defaultReducers(instanceCount) : reducersFlag;
     }
 
     static RunJobFlowRequest buildRequest(String bucket, String run, String impl, String combiner,
@@ -293,14 +281,6 @@ public final class EMRDriver {
                 .withInstances(instances)
                 .withSteps(step)
                 .withLogUri(base + "/logs/");
-    }
-
-    // Auto reducer count: 2 x worker machines (the EMR instance count includes the master).
-    // 0 (explicit --reducers=0 or no workers) means no override, so Pipeline keeps the
-    // Hadoop default.
-    static int defaultReducers(int instanceCount) {
-        int workers = instanceCount - 1;
-        return workers > 0 ? 2 * workers : 0;
     }
 
     // EBS size for each core node's gp2 volume. Rejects sizes below the EMR/EBS minimum.

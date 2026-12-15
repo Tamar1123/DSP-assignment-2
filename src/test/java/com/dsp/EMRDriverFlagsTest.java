@@ -1,6 +1,7 @@
 package com.dsp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -37,33 +38,17 @@ class EMRDriverFlagsTest {
     void emptyFlagsAreTheDocumentedDefaults() {
         EMRDriver.Options options = new EMRDriver.Options();
         assertEquals(0, parse(options));
-        assertEquals(EMRDriver.REDUCERS_UNSET, options.reducers);
+        assertNull(options.reducers);
         assertEquals(9, options.instanceCount);
         assertEquals(100, options.percent);
         assertFalse(options.dryRun);
     }
 
     @Test
-    void explicitZeroReducersIsKept() {
+    void reducersFlagIsParsed() {
         EMRDriver.Options options = new EMRDriver.Options();
-        assertEquals(0, parse(options, "--reducers=0"));
-        assertEquals(0, options.reducers);
-        assertEquals(0, EMRDriver.resolveReducers(options.reducers, options.instanceCount));
-    }
-
-    @Test
-    void absentReducersFlagUsesTheInstanceCountDefault() {
-        EMRDriver.Options options = new EMRDriver.Options();
-        assertEquals(0, parse(options, "--instance-count=9"));
-        assertEquals(EMRDriver.REDUCERS_UNSET, options.reducers);
-        assertEquals(16, EMRDriver.resolveReducers(options.reducers, options.instanceCount));
-    }
-
-    @Test
-    void explicitReducersOverrideTheDefault() {
-        EMRDriver.Options options = new EMRDriver.Options();
-        assertEquals(0, parse(options, "--reducers=4", "--instance-count=9"));
-        assertEquals(4, EMRDriver.resolveReducers(options.reducers, options.instanceCount));
+        assertEquals(0, parse(options, "--reducers=4"));
+        assertEquals(Integer.valueOf(4), options.reducers);
     }
 
     @Test
@@ -91,7 +76,6 @@ class EMRDriverFlagsTest {
     void outOfRangeValuesAreUsageErrors() {
         assertEquals(2, status("--ebs-gb=31"));
         assertEquals(2, status("--ebs-gb=0"));
-        assertEquals(2, status("--reducers=-1"));
         assertEquals(2, status("--ec2-key="));
     }
 

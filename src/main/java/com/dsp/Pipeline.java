@@ -21,8 +21,8 @@ import org.apache.hadoop.mapreduce.lib.output.FileOutputFormat;
 
 public class Pipeline extends Configured implements Tool {
 
+    // -Dreducers=N sets the reduce task count of every job; unset (0) keeps the Hadoop default.
     static final String REDUCERS_KEY = "reducers";
-    static final String BUCKETS_KEY = "job2.buckets";
     static final String SAMPLE_PERCENT_KEY = "sample.percent";
 
     @Override
@@ -43,9 +43,10 @@ public class Pipeline extends Configured implements Tool {
         Path params = (ready != null) ? new Path(ready) : new Path(args[1], "job2_params");
         Path probs = new Path(args[1], "job3_probs");
         Path result = new Path(args[1], "final");
-        int reducers = reducers(getConf());
-        Job job1 = createJob1(getConf(), new Path(args[0]), counts, args[2]);
-        Job job2 = (ready != null) ? null : createJob2(getConf(), counts, params);
+        // Stripes Job 2 shuffles by bucket = key % job2.buckets: one bucket per reducer by default.
+        defaultBuckets(getConf());
+        Job job1 = withReducers(createJob1(getConf(), new Path(args[0]), counts, args[2]));
+        Job job2 = (ready != null) ? null : withReducers(createJob2(getConf(), counts, params));
         if (!job1.waitForCompletion(true)) {
             return 1;
         }
@@ -87,8 +88,8 @@ public class Pipeline extends Configured implements Tool {
                 "malformed Job 3 trigram lines")) {
             return 1;
         }
-        Job job4 = Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result);
-        applyReducers(job4, reducers);
+        // Job 3 is map-only, so it takes no reducer count.
+        Job job4 = withReducers(Job4_SecondarySort.createJob(new Configuration(getConf()), probs, result));
         if (!job4.waitForCompletion(true)) {
             return 1;
         }
@@ -195,23 +196,23 @@ public class Pipeline extends Configured implements Tool {
         }
         FileInputFormat.addInputPath(job, input);
         FileOutputFormat.setOutputPath(job, output);
-        applyReducers(job, reducers(conf));
         return job;
     }
 
-    // reducers: optional -Dreducers=N. 0 (default) keeps the Hadoop default; negative is rejected.
-    static int reducers(Configuration conf) {
+    static void defaultBuckets(Configuration conf) {
         int reducers = conf.getInt(REDUCERS_KEY, 0);
-        if (reducers < 0) {
-            throw new IllegalArgumentException(REDUCERS_KEY + " must be >= 0, got " + reducers);
+        if (reducers > 0) {
+            conf.setIfUnset("job2.buckets", String.valueOf(reducers));
         }
-        return reducers;
     }
 
-    static void applyReducers(Job job, int reducers) {
-        if (reducers > 0) {
+    // A negative value is rejected by Job.setNumReduceTasks.
+    static Job withReducers(Job job) {
+        int reducers = job.getConfiguration().getInt(REDUCERS_KEY, 0);
+        if (reducers != 0) {
             job.setNumReduceTasks(reducers);
         }
+        return job;
     }
 
     // impl.style selects the variant for Job 1 (NgramParserPairs or NgramParserStripes output),
@@ -221,22 +222,12 @@ public class Pipeline extends Configured implements Tool {
     // Job2Parser.R_INDEX_ASSUMPTION). A supplied params.path bypasses Job 2.
     static Job createJob2(Configuration conf, Path trigramCounts, Path output) throws Exception {
         String impl = conf.get(Job4_SecondarySort.IMPL_KEY, Job4_SecondarySort.IMPL_PAIRS);
-        int reducers = reducers(conf);
-        Job job;
         if (Job4_SecondarySort.IMPL_PAIRS.equals(impl)) {
-            job = Job2ParserPairs.createJob(conf, trigramCounts, output);
+            return Job2ParserPairs.createJob(conf, trigramCounts, output);
         } else if (Job4_SecondarySort.IMPL_STRIPES.equals(impl)) {
-            // Stripes shuffle by bucket = key % job2.buckets; one bucket per reducer.
-            Configuration stripeConf = new Configuration(conf);
-            if (reducers > 0 && conf.get(BUCKETS_KEY) == null) {
-                stripeConf.setInt(BUCKETS_KEY, reducers);
-            }
-            job = Job2ParserStripes.createJob(stripeConf, trigramCounts, output);
-        } else {
-            throw new IllegalArgumentException("Unknown " + Job4_SecondarySort.IMPL_KEY + ": " + impl);
+            return Job2ParserStripes.createJob(conf, trigramCounts, output);
         }
-        applyReducers(job, reducers);
-        return job;
+        throw new IllegalArgumentException("Unknown " + Job4_SecondarySort.IMPL_KEY + ": " + impl);
     }
 
 }
