@@ -223,6 +223,15 @@ agrees up to floating-point summation order (not necessarily bit-identical) with
 prefix summing to 1. The sample is small, so this is recorded evidence, not a balance
 guarantee; the hash split has no hard failure threshold.
 
+**Measured 1% calibration** (10 x 116 MiB block-aligned slices, `N = 3,449,447`, 9 x
+`m4.large`, 16 reducers, snappy map output): the four-job step took **4 m 29 s** in both
+`pairs` and `stripes` (combiner on); the two modes produced the same keys with a maximum
+probability difference of `2.2e-16`; verification reported ascending prefixes and
+`prefix_sum_violations = 0`. The pre-tuning build took 5 m 18 s on the same input and was
+not globally ordered. A full-corpus projection from these counters (map throughput per
+task, 16 concurrent containers) is roughly **2-2.5 h**; this is an estimate, not a
+measurement of a full run.
+
 ## Four-way statistics and analysis runs
 
 One wrapper per configuration (the wrapper fixes `impl.style` and `use.combiner`):
