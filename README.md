@@ -69,8 +69,8 @@ billing alarm first — `m4.large` is not in the free tier.
 wait; follow it with `aws emr describe-cluster`, `aws emr list-steps`, or
 `aws emr wait step-complete --cluster-id <id> --step-id <id>`.
 
-Defaults: `us-east-1`, release `emr-5.36.0`, 9 x `m4.large` (1 master + 8 core = 8 worker
-machines), key pair `vockey`, service
+Defaults: `us-east-1`, release `emr-5.36.0`, 8 x `m4.large` (1 master + 7 core = 7 worker
+machines; the lab caps concurrent EC2 instances at 8), key pair `vockey`, service
 role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus.
 
 | Flag | Meaning |
@@ -80,8 +80,8 @@ role `EMR_DefaultRole`, job-flow role `EMR_EC2_DefaultRole`, the full corpus.
 | `--release=LABEL` | Release label (default `emr-5.36.0`; `emr-6.15.0` also works) |
 | `--service-role=ROLE`, `--job-flow-role=ROLE` | IAM roles; use `LabRole` if the EMR defaults are absent |
 | `--az=AZ` | Pin an availability zone (default: let EMR choose) |
-| `--instance-count=N`, `--instance-type=T` | Cluster shape (default 9 x `m4.large` = 1 master + 8 core; `instance-count` includes the master) |
-| `--reducers=N` | `-Dreducers=N` (default `2 x workers`, i.e. 16 on the default cluster; `0` keeps the Hadoop default) |
+| `--instance-count=N`, `--instance-type=T` | Cluster shape (default 8 x `m4.large` = 1 master + 7 core; `instance-count` includes the master) |
+| `--reducers=N` | `-Dreducers=N` (default `2 x workers`, i.e. 14 on the default cluster; `0` keeps the Hadoop default) |
 | `--bucket=NAME` | Output bucket (default `dsp-assignment-2-<account-id>`) |
 | `--dry-run` | Print the `RunJobFlowRequest` without calling AWS |
 | `--read-test` | Legacy 1-gram smoke; reads the corpus but has no Job 2 table |
