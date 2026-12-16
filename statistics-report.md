@@ -76,6 +76,25 @@ The tables above isolate the combiner effect on a fixed small load. The submitte
 
 Additional Job 1 counters: map output bytes 10,783,534,347; combiner input 250,575,732, output 5,849,726; spilled records 11,699,452; CPU time 47,456,060 ms; GC time 2,244,044 ms. Job 4 spilled 12,695,126 records. Job times on the 8-machine cluster: Job 1 1 h 34 m 39 s, Job 2 56 s, Job 3 42 s, Job 4 1 m 03 s; the whole step took 1 h 37 m 43 s.
 
+## Full corpus: pairs with local aggregation
+
+One run on the whole corpus (12,368,376,963 input records, about 122 GB), pairs implementation with local aggregation, 1 master and 7 core machines, 14 reducers, step time 1 h 33 min. N0 = 597,883,785, N1 = 598,094,764, N = 1,195,978,549. The final output has 6,347,563 rows. A run without local aggregation was not made on the full corpus, because it was expected to cost about twice as much and the comparison is already shown on the slice above.
+
+| Job | Metric | With local aggregation |
+|---|---|---|
+| 1 (trigram counts) | Map output records | 250,575,732 |
+| | Records sent to reducers | 12,706,809 |
+| | Shuffled bytes | 196,365,775 |
+| | Different keys | 6,354,061 |
+| 2 (frequency of frequencies) | Map output records | 19,059,419 |
+| | Records sent to reducers | 79,399 |
+| | Shuffled bytes | 1,072,875 |
+| | Different keys | 16,708 |
+| 4 (conditional probability) | Map output records | 12,695,126 |
+| | Records sent to reducers | 10,807,593 |
+| | Shuffled bytes | 208,364,485 |
+| | Different keys (prefix groups) | 2,353,859 |
+
 ## Observations
 
 - **Local aggregation in Job 1** cuts the records sent to the reducers by about 20 times for pairs (219,460 to 11,081) and about 42 times for stripes (219,460 to 5,166), and the shuffled bytes by about 6 times for pairs and 7 times for stripes. The number of keys does not change, because the combiner only merges values of the same key.
