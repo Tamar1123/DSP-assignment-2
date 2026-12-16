@@ -52,7 +52,7 @@ Job 3 is a map-only job (map-side join) and sends nothing to reducers, so it is 
 
 ## Full corpus (100%): stripes with local aggregation
 
-The tables above isolate the combiner effect on a fixed small load. One of the two submitted knowledge bases is produced by the production-scale run below (`impl.style=stripes`, `use.combiner=true`), so its counters are reported here as well. They are not comparable with the slice table: the input is about 1,800 times larger and the cluster has 7 core machines instead of 2.
+The tables above isolate the combiner effect on a fixed small load. The submitted knowledge base is the output of the full-corpus pairs run. The production-scale stripes run below (`impl.style=stripes`, `use.combiner=true`) is reported here for the statistics. They are not comparable with the slice table: the input is about 1,800 times larger and the cluster has 7 core machines instead of 2.
 
 - Input: the full corpus `s3://datasets.elasticmapreduce/ngrams/books/20090715/eng-us-all/3gram/data` (122.3 GB), 12,368,376,963 input records.
 - Cluster: EMR `emr-5.36.0`, 1 master and 7 core `m4.large` machines, 14 reducers (2 × (8 − 1)).
