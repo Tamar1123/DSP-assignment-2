@@ -3,7 +3,7 @@
 Distributed trigram probabilities over the Google Books English 3-gram corpus using
 Jelinek–Mercer deleted estimation on AWS EMR (Hadoop 2.6.0 MapReduce).
 
-- **Team:** Tamar Shefi Simchon (212550966), Nir Bergman (322974635, nirbergm)
+- **Team:** Tamar Shefi Simchon (212550966, shefisim), Nir Bergman (322974635, nirbergm)
 - **Assignment brief:** `assignment-2.md`
 
 ## Environment
