@@ -317,8 +317,27 @@ ranking. `sample/max-prefix.txt` has the sampled prefix with the most distinct n
 
 ## Output
 
-Output knowledge base of the full-corpus run:
-`s3://dsp-assignment-2-262171960391/runs/pairs-combiner-true-100pct-1797341975108/final/`.
+### Pairs, full corpus
+
+`s3://dsp-assignment-2-262171960391/runs/pairs-combiner-true-100pct-1797341975108/final/`
+
+The folder is publicly readable (about 240 MB in 14 files, no AWS account needed). The files
+are globally ordered: read them in order, from `part-r-00000` to `part-r-00013`.
+
+- [part-r-00000](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00000)
+- [part-r-00001](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00001)
+- [part-r-00002](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00002)
+- [part-r-00003](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00003)
+- [part-r-00004](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00004)
+- [part-r-00005](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00005)
+- [part-r-00006](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00006)
+- [part-r-00007](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00007)
+- [part-r-00008](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00008)
+- [part-r-00009](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00009)
+- [part-r-00010](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00010)
+- [part-r-00011](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00011)
+- [part-r-00012](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00012)
+- [part-r-00013](https://dsp-assignment-2-262171960391.s3.amazonaws.com/runs/pairs-combiner-true-100pct-1797341975108/final/part-r-00013)
 
 Known limitation: with `r` defined as the sum of a trigram's counts in the two halves,
 very large `r` values have `N0_r + N1_r = 0`, so the deleted estimate is undefined. On
