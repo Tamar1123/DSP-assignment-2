@@ -4,7 +4,7 @@ Distributed trigram probabilities over the Google Books English 3-gram corpus us
 Jelinek–Mercer deleted estimation on AWS EMR (Hadoop 2.6.0 MapReduce).
 
 - **Team:** `<name> (<id>, <username>)`, `Nir Bergman 322974635` — fill in before submission
-- **Specs:** `assignment-2.md` (original brief), `ASSIGNMENT_SPEC_ADDENDUM.md` (single source of truth; the former v2 addendum is folded in and removed)
+- **Assignment brief:** `assignment-2.md`
 
 ## Environment
 
@@ -162,8 +162,8 @@ contain **zero-probability rows**: a trigram whose joint estimate is 0 (or under
 0) keeps its row with probability 0, while a prefix whose joint sum is `<= 0` is dropped
 entirely (counter `ZERO_PREFIX_SUM`). The joint estimates remain inspectable in
 `job3_probs`. (The original spec, `assignment-2.md` line 72, names the output
-`P(w1w2w3)`; the conditional reading is the chosen interpretation — see
-`ASSIGNMENT_SPEC_ADDENDUM.md` §6.)
+`P(w1w2w3)`; the conditional reading is the chosen interpretation, following the
+normalized example in the brief.)
 
 **Fail-fast counters.** `Pipeline` exits non-zero when any of these is > 0:
 `MISSING_PARAMS` (a trigram's parameter row `r` is absent), `DUPLICATE_PARAMS` (two
@@ -251,15 +251,10 @@ All flags are optional. The useful ones:
 |---|---|
 | `--small` | **True ~5% load**: runs on block-aligned slices totalling ~5% of the corpus bytes (10 spread regions by default), with `sample.percent=100` |
 | `--small-percent=P` | Percentage of the corpus bytes for `--small` (default 5); implies `--small` |
-| `--small-regions=N` | Number of spread slices for `--small` (default 10) |
-| `--small-input=URI` | Reuse a prebuilt slice file/directory and skip building |
-| `--rebuild-small` | Rebuild the `--small` slices even if they already exist |
-| `--percent=N` | Record-level `sample.percent` hash filter; **does not reduce the input scan** |
 | `--input=URI` | Explicit slice/text input instead of the full corpus (not with `--small`) |
 | `--out-root=DIR` | Local artifact root (default `lab-run`) |
 | `--seed=N`, `--sample-count=N`, `--min-rows=N` | Random-prefix sampling controls (default: random seed, 100, 5) |
 | `--label=NAME` | Local run directory name under `--out-root` (default: generated) |
-| `--build` | Compatibility no-op: a real run always rebuilds the jar and classpath |
 | `--dry-run` | Print the slice plan and `RunJobFlowRequest`; no AWS calls, no download |
 | `--timeout-min=N` | Step wait limit (default 300, enough for the full run) |
 | `--skip-joint-check` | Skip the `job3_probs` scan in the analyzer (recommended on the full corpus) |
@@ -267,9 +262,7 @@ All flags are optional. The useful ones:
 `--small` is the load flag. It builds `N` block-aligned slices from spread offsets of the
 122.3 GB corpus (5% ≈ 5,830 MiB, e.g. 10 × 583 MiB), uploads them under
 `s3://<bucket>/lab-input/3gram-small-5pct-.../`, and passes that directory as the input.
-`sample.percent` only filters records *after* they have been read, so it cannot shorten
-the scan; that is why `--small` uses real slices. Do not combine `--small` with
-`--percent=5` — the two multiply (~0.25% of the corpus).
+Slices are used because a record-level sample would still scan the whole corpus.
 
 A real run **rebuilds the jar and classpath first** (so the launcher and the cluster jar can
 never diverge), submits with `EMRDriver`, waits for the `pipeline` step, then downloads
@@ -322,13 +315,12 @@ top-5 each) and `sample/sample-rows.tsv` (all rows of those prefixes with the jo
 probability and `r0`, `r1`). Pick 10 interesting prefixes from `top5.tsv` and judge the
 ranking. `sample/max-prefix.txt` has the sampled prefix with the most distinct next words.
 
-## Submission checklist
+## Output
 
-- [ ] sources (no jars)
-- [ ] output knowledge base, or its S3 URI, in this README
-- [ ] statistics report (pairs/stripes × combiner on/off)
-- [ ] analysis report (10 bigrams, top-5 next words)
-- [ ] README with names, IDs, usernames, run instructions, memory assumptions
-
-Output knowledge base (fill in before submission):
+Output knowledge base of the full-corpus run:
 `s3://dsp-assignment-2-262171960391/runs/pairs-combiner-true-100pct-1797341975108/final/`.
+
+Known limitation: with `r` defined as the sum of a trigram's counts in the two halves,
+very large `r` values have `N0_r + N1_r = 0`, so the deleted estimate is undefined. On
+the full corpus 6,498 trigrams (among them the most frequent ones, such as
+`New York City`) are skipped for this reason. See `analysis-report.md`.

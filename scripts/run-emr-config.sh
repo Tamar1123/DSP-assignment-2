@@ -13,8 +13,7 @@
 # every real (non --dry-run) run.
 #
 # --small is a true load reduction: it reads only ~5% of the corpus bytes, taken
-# as several block-aligned slices from spread offsets. --percent (sample.percent)
-# remains the record-level hash filter and does NOT reduce the input scan.
+# as several block-aligned slices from spread offsets.
 set -euo pipefail
 
 # AWS SDK/CLI region, matching EMRDriver.REGION. Exported so child processes
@@ -42,10 +41,6 @@ Load:
   --small                 TRUE 5% load: run on ~5% of the corpus bytes
                           (block-aligned slices from spread offsets; default 10 regions)
   --small-percent=P       --small percentage of corpus bytes (default 5; implies --small)
-  --small-regions=N       number of spread slices for --small (default 10)
-  --small-input=URI       reuse a prebuilt slice file/directory, skip building
-  --rebuild-small         rebuild the --small slices even if they already exist
-  --percent=N             record-level sample.percent (does NOT reduce input scan)
   --input=URI             explicit input override (slice or text); not with --small
 
 Output / analysis:
@@ -71,7 +66,6 @@ EMR:
   --timeout-min=N         step wait limit (default: 300, full-run budget)
 
 Other:
-  --build                 compatibility alias; real runs always rebuild the jar
   --dry-run               print the slice plan and RunJobFlowRequest; no AWS calls
   -h, --help              this help
 
@@ -92,12 +86,11 @@ shift 2
 case "$IMPL" in pairs|stripes) ;; *) die "impl must be pairs or stripes, got: $IMPL" ;; esac
 case "$COMBINER" in true|false) ;; *) die "combiner must be true or false, got: $COMBINER" ;; esac
 
-percent_value=
+percent=100
 use_small=false
 small_regions=$SMALL_REGIONS
 small_percent=5
 small_input=
-rebuild_small=false
 out_root=lab-run
 label=
 seed=
@@ -113,11 +106,7 @@ driver_flags=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --small)                 use_small=true ;;
-        --small-regions=*)       small_regions=${1#*=} ;;
         --small-percent=*)       small_percent=${1#*=}; use_small=true ;;
-        --small-input=*)         small_input=${1#*=} ;;
-        --rebuild-small)         rebuild_small=true ;;
-        --percent=*)             percent_value=${1#*=} ;;
         --input=*)               input_opt=${1#*=} ;;
         --bucket=*)              bucket_opt=${1#*=}; driver_flags+=("$1") ;;
         --release=*)             driver_flags+=("$1") ;;
@@ -136,7 +125,6 @@ while [ $# -gt 0 ]; do
         --min-rows=*)            min_rows=${1#*=} ;;
         --skip-joint-check)      skip_joint_check=true ;;
         --timeout-min=*)         timeout_min=${1#*=} ;;
-        --build)                 ;; # compatibility no-op; real runs always build
         --dry-run)               dry_run=true ;;
         -h|--help)               usage; exit 0 ;;
         *)                       die "unknown flag: $1 (see --help)" ;;
@@ -144,22 +132,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-if [ -n "$percent_value" ]; then
-    percent=$percent_value
-else
-    percent=100
-fi
-
 if [ "$use_small" = true ] && [ -n "$input_opt" ]; then
     die "--small and --input are mutually exclusive"
 fi
-if [ -n "$small_input" ] && { [ "$use_small" = true ] || [ -n "$input_opt" ]; }; then
-    die "--small-input cannot be combined with --small or --input"
-fi
-case "$percent" in ''|*[!0-9]*) die "--percent must be an integer, got: $percent" ;; esac
-[ "$percent" -ge 1 ] && [ "$percent" -le 100 ] || die "--percent must be in 1..100, got: $percent"
-case "$small_regions" in ''|*[!0-9]*) die "--small-regions must be an integer" ;; esac
-[ "$small_regions" -ge 1 ] || die "--small-regions must be >= 1"
 case "$small_percent" in ''|*[!0-9]*) die "--small-percent must be an integer" ;; esac
 [ "$small_percent" -ge 1 ] && [ "$small_percent" -le 100 ] || die "--small-percent must be in 1..100"
 case "$sample_count" in ''|*[!0-9]*) die "--sample-count must be an integer" ;; esac
@@ -192,17 +167,13 @@ status=starting
 actual_seed=
 
 load=full
-if [ "$use_small" = true ] || [ -n "$small_input" ]; then
+if [ "$use_small" = true ]; then
     load=small
-elif [ "$percent" -lt 100 ]; then
-    load=percent-only
 fi
 
 default_input="full corpus"
 if [ "$load" = small ]; then
     default_input="<small input: resolving>"
-elif [ "$load" = percent-only ]; then
-    default_input="<full corpus, ${percent}% record filter>"
 fi
 
 request_cluster_termination() {
@@ -286,8 +257,7 @@ build_small_slices() {
     for i in $(seq 0 $(( small_regions - 1 ))); do
         printf -v key '%s/part-%02d.seq' "$small_prefix" "$i"
         uri="s3://$small_bucket/$key"
-        if [ "$rebuild_small" = false ] \
-                && aws s3api head-object --bucket "$small_bucket" --key "$key" >/dev/null 2>&1; then
+        if aws s3api head-object --bucket "$small_bucket" --key "$key" >/dev/null 2>&1; then
             echo "[small] reuse $uri"
             continue
         fi
@@ -316,9 +286,6 @@ if [ "$use_small" = true ]; then
         plan_small "$corpus_bytes"
         build_small_slices "$corpus_bytes"
     fi
-    input_uri=$small_input
-    driver_flags+=("--input=$small_input")
-elif [ -n "$small_input" ]; then
     input_uri=$small_input
     driver_flags+=("--input=$small_input")
 elif [ -n "$input_opt" ]; then

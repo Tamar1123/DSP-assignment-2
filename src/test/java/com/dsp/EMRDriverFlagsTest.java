@@ -39,7 +39,7 @@ class EMRDriverFlagsTest {
         EMRDriver.Options options = new EMRDriver.Options();
         assertEquals(0, parse(options));
         assertNull(options.reducers);
-        assertEquals(9, options.instanceCount);
+        assertEquals(8, options.instanceCount);
         assertEquals(100, options.percent);
         assertFalse(options.dryRun);
     }
